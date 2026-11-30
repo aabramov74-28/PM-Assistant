@@ -382,13 +382,13 @@ async def nt_deadline(update: Update, context: ContextTypes.DEFAULT_TYPE) -> int
     return NT_PRIORITY
 
 
-async def _create_and_notify(update_or_query, context: ContextTypes.DEFAULT_TYPE,
+async def _create_and_notify(update: Update, context: ContextTypes.DEFAULT_TYPE,
                              *, project_id: int, title: str, description: str,
                              assignee_id: int, deadline: date,
                              priority: str) -> None:
     """Общее завершение постановки задачи: создание, календарь, уведомление."""
     r = repo(context)
-    author = current_user(update_or_query, context)
+    author = current_user(update, context)
     task = r.create_task(
         project_id=project_id, title=title, description=description,
         assignee_id=assignee_id, author_id=author["id"],
@@ -402,11 +402,11 @@ async def _create_and_notify(update_or_query, context: ContextTypes.DEFAULT_TYPE
     if event_id:
         r.set_calendar_event(task["id"], event_id)
 
-    if hasattr(update_or_query, "edit_message_text"):  # callback query
-        await update_or_query.edit_message_text(
+    if update.callback_query:
+        await update.callback_query.edit_message_text(
             f"✅ Задача создана:\n{task_line(task, r, date.today())}")
     else:
-        await update_or_query.message.reply_text(
+        await update.message.reply_text(
             f"✅ Задача создана:\n{task_line(task, r, date.today())}")
     if assignee["telegram_id"] and assignee["id"] != author["id"]:
         try:
@@ -423,7 +423,7 @@ async def nt_priority(update: Update, context: ContextTypes.DEFAULT_TYPE) -> int
     query = update.callback_query
     await query.answer()
     await _create_and_notify(
-        query, context,
+        update, context,
         project_id=context.user_data["nt_project_id"],
         title=context.user_data["nt_title"],
         description=context.user_data["nt_desc"],
@@ -579,7 +579,7 @@ async def nl_confirm(update: Update, context: ContextTypes.DEFAULT_TYPE) -> int:
         return ConversationHandler.END
     params = context.user_data["nl_params"]
     await _create_and_notify(
-        query, context,
+        update, context,
         project_id=params["project_id"], title=params["title"],
         description=params["description"], assignee_id=params["assignee_id"],
         deadline=params["deadline"], priority=params["priority"])

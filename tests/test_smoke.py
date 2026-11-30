@@ -109,8 +109,19 @@ def main() -> None:
         check("Отчёт .docx создан", Path(out).stat().st_size > 5000)
 
         # --- LLM fallback (без настроек) ---
+        from app.config import Settings
         from app.integrations.llm import LLMModule
-        parsed = LLMModule(repo).parse_status_reply("всё почти готово")
+        saved = (Settings.LLM_BASE_URL, Settings.LLM_API_KEY,
+                 Settings.LLM_MODEL, Settings.LLM_FOLDER_ID,
+                 Settings.LLM_AUTH_SCHEME)
+        Settings.LLM_BASE_URL = Settings.LLM_API_KEY = Settings.LLM_MODEL = ""
+        Settings.LLM_FOLDER_ID = Settings.LLM_AUTH_SCHEME = ""
+        try:
+            parsed = LLMModule(repo).parse_status_reply("всё почти готово")
+        finally:
+            (Settings.LLM_BASE_URL, Settings.LLM_API_KEY,
+             Settings.LLM_MODEL, Settings.LLM_FOLDER_ID,
+             Settings.LLM_AUTH_SCHEME) = saved
         check("LLM деградация: unclear + комментарий",
               parsed["status"] == "unclear" and parsed["comment"])
 
