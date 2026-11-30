@@ -743,23 +743,10 @@ async def _apply_status_text(update: Update, context: ContextTypes.DEFAULT_TYPE,
 
 # ------------------------------------------------- перенос срока (FR-06)
 
-async def extend_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
-    """Исполнитель: /extend TASK-NNN ДД.ММ.ГГГГ причина — запрос переноса к PM."""
-    user = current_user(update, context)
-    if not user:
-        await update.message.reply_text("Сначала зарегистрируйтесь: /start")
-        return
-    if len(context.args) < 2 or not TASK_CODE.match(context.args[0]):
-        await update.message.reply_text(
-            "Формат: /extend TASK-NNN ДД.ММ.ГГГГ причина")
-        return
+async def _request_extension(update: Update, context: ContextTypes.DEFAULT_TYPE,
+                             user, task, new_deadline: date, reason: str) -> None:
+    """Запрос переноса срока к PM (общий для /extend и свободного текста)."""
     r = repo(context)
-    task = r.get_task_by_code(context.args[0])
-    new_deadline = parse_deadline(context.args[1])
-    if not task or not new_deadline:
-        await update.message.reply_text("Проверьте код задачи и дату (ДД.ММ.ГГГГ).")
-        return
-    reason = " ".join(context.args[2:]) or "без указания причины"
     r.set_extension_pending(task["id"], True)
     r.audit("extension_requested", user["id"],
             f"{task['code']} -> {new_deadline.isoformat()} ({reason})")
@@ -777,6 +764,26 @@ async def extend_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None
         f"{task_line(task, r, date.today())}\n"
         f"Новый срок: {fmt_date(new_deadline.isoformat())}\nПричина: {reason}",
         reply_markup=InlineKeyboardMarkup(keyboard))
+
+
+async def extend_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    """Исполнитель: /extend TASK-NNN ДД.ММ.ГГГГ причина — запрос переноса к PM."""
+    user = current_user(update, context)
+    if not user:
+        await update.message.reply_text("Сначала зарегистрируйтесь: /start")
+        return
+    if len(context.args) < 2 or not TASK_CODE.match(context.args[0]):
+        await update.message.reply_text(
+            "Формат: /extend TASK-NNN ДД.ММ.ГГГГ причина")
+        return
+    r = repo(context)
+    task = r.get_task_by_code(context.args[0])
+    new_deadline = parse_deadline(context.args[1])
+    if not task or not new_deadline:
+        await update.message.reply_text("Проверьте код задачи и дату (ДД.ММ.ГГГГ).")
+        return
+    reason = " ".join(context.args[2:]) or "без указания причины"
+    await _request_extension(update, context, user, task, new_deadline, reason)
 
 
 async def extend_decision(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
@@ -1096,6 +1103,52 @@ async def free_text(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
         elif action == "members":
             await update.message.reply_text(
                 format_member_list(r.list_users()))
+        elif action == "new_project":
+            pn = intent["project_new"] or {}
+            name, code = pn.get("name"), pn.get("code")
+            if not name:
+                await update.message.reply_text(
+                    "Как назовём проект? Например: «создай проект KREDIT "
+                    "Кредитный конвейер» (код латиницей)")
+            elif not code:
+                await update.message.reply_text(
+                    f"Уточните код проекта латиницей, например: «создай "
+                    f"проект KREDIT {name}»")
+            else:
+                try:
+                    project = r.create_project(code, name)
+                    await update.message.reply_text(
+                        f"✅ Проект создан: {project['code']} — "
+                        f"{project['name']}\nНастройки частоты: /settings")
+                except Exception:
+                    await update.message.reply_text(
+                        f"Проект с кодом {code} уже существует.")
+        elif action == "settings":
+            st = intent["settings"] or {}
+            found = find_projects(r, st["project"]) if st.get("project") else []
+            if len(found) == 1 and st.get("frequency") and st.get("kind"):
+                kw = {st["kind"]: st["frequency"]}
+                r.set_project_frequency(found[0]["id"], **kw)
+                await update.message.reply_text(
+                    "✅ Сохранено.\n\n" + _settings_text(found[0]),
+                    reply_markup=_settings_keyboard(found[0]["id"]))
+            elif len(found) == 1:
+                await update.message.reply_text(
+                    _settings_text(found[0]),
+                    reply_markup=_settings_keyboard(found[0]["id"]))
+            else:
+                keyboard = [[InlineKeyboardButton(
+                    f"{p['code']} — {p['name']}",
+                    callback_data=f"setp:{p['id']}")]
+                    for p in r.list_projects()]
+                if keyboard:
+                    await update.message.reply_text(
+                        "Для какого проекта настроить частоту?",
+                        reply_markup=InlineKeyboardMarkup(keyboard))
+                else:
+                    await update.message.reply_text(
+                        "Нет проектов. Создайте: «создай проект CODE "
+                        "Название»")
         elif action == "digest":
             await update.message.reply_text(
                 build_daily_digest(r, date.today(), llm=llm))
@@ -1127,6 +1180,9 @@ async def free_text(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
                 "Не понял запрос. Я умею:\n"
                 "· поставить задачу — «Марии подготовить контур к пятнице, "
                 "срочно» или «себе: созвон завтра»\n"
+                "· создать проект — «создай проект KREDIT Кредитный "
+                "конвейер»\n"
+                "· настроить частоту — «отчёты по MBANK раз в неделю»\n"
                 "· зарегистрировать участника — «добавь исполнителя "
                 "Иван Петров, @ipetrov»\n"
                 "· показать команду — «список исполнителей»\n"
@@ -1136,11 +1192,48 @@ async def free_text(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
                 "Команды: /help")
         return
 
-    # --- исполнитель: прочий текст ---
+    # --- исполнитель: LLM-интенты ---
+    if Settings.llm_enabled():
+        llm = LLMModule(r)
+        my_tasks = r.list_tasks(assignee_id=user["id"],
+                                statuses=ACTIVE_STATUSES)
+        intent = llm.parse_executor_intent(text, today=date.today(),
+                                           tasks=my_tasks)
+        if intent is not None:
+            if intent["action"] == "mytasks":
+                await update.message.reply_text(
+                    "📋 Ваши активные задачи:\n\n"
+                    + format_task_list(my_tasks, r))
+                return
+            if intent["action"] == "extend":
+                task = (r.get_task_by_code(intent["task_code"])
+                        if intent["task_code"] else None)
+                deadline = None
+                if intent["deadline"]:
+                    try:
+                        deadline = date.fromisoformat(intent["deadline"])
+                    except ValueError:
+                        deadline = parse_deadline(intent["deadline"])
+                if task and deadline:
+                    await _request_extension(
+                        update, context, user, task, deadline,
+                        intent["reason"] or "без указания причины")
+                elif task:
+                    await update.message.reply_text(
+                        f"На какую дату перенести {task['code']}? "
+                        f"Например: «перенеси {task['code']} на 05.12.2026»")
+                else:
+                    await update.message.reply_text(
+                        "По какой задаче перенос? Укажите код, например: "
+                        "«перенеси TASK-001 на пятницу, жду доступы».\n"
+                        "Ваши задачи: /mytasks")
+                return
     await update.message.reply_text(
-        "Чтобы обновить статус задачи, напишите код и текст: "
-        "«TASK-001 всё готово, жду проверки» — или команду "
-        "/status TASK-NNN.\nВсе команды: /help")
+        "Я понимаю:\n"
+        "· статус задачи — «TASK-001 всё готово, жду проверки»\n"
+        "· перенос срока — «перенеси TASK-001 на пятницу, жду доступы»\n"
+        "· мои задачи — «что мне делать?»\n"
+        "Команды: /status, /extend, /mytasks, /help")
 
 
 # ---------------------------------------------------------------- прочее

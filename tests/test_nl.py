@@ -229,6 +229,64 @@ def main() -> None:
     check("pm_intent: members (список участников)",
           pi7["action"] == "members")
 
+    pi8 = FakeLLM('{"action": "new_project", "project_new": '
+                  '{"name": "Кредитный конвейер", "code": "kredit"}, '
+                  '"task": null, "member": null, "settings": null, '
+                  '"project": null}') \
+        .parse_pm_intent("создай проект KREDIT Кредитный конвейер",
+                         today=date(2026, 11, 30),
+                         projects=r.list_projects(), users=r.list_users(),
+                         author_name="A")
+    check("pm_intent: new_project (код в верхний регистр)",
+          pi8["action"] == "new_project"
+          and pi8["project_new"]["code"] == "KREDIT"
+          and pi8["project_new"]["name"] == "Кредитный конвейер", str(pi8))
+
+    pi9 = FakeLLM('{"action": "settings", "settings": '
+                  '{"project": "MBANK", "kind": "report", '
+                  '"frequency": "weekly"}, "task": null, "member": null, '
+                  '"project_new": null, "project": null}') \
+        .parse_pm_intent("отчёты по MBANK раз в неделю",
+                         today=date(2026, 11, 30),
+                         projects=r.list_projects(), users=r.list_users(),
+                         author_name="A")
+    check("pm_intent: settings (частота отчётов)",
+          pi9["action"] == "settings"
+          and pi9["settings"]["frequency"] == "weekly"
+          and pi9["settings"]["kind"] == "report", str(pi9))
+
+    pi10 = FakeLLM('{"action": "settings", "settings": '
+                   '{"project": "MBANK", "kind": "weird", '
+                   '"frequency": "hourly"}, "task": null, "member": null, '
+                   '"project_new": null, "project": null}') \
+        .parse_pm_intent("x", today=date(2026, 11, 30),
+                         projects=r.list_projects(), users=r.list_users(),
+                         author_name="A")
+    check("pm_intent: невалидные kind/frequency → None",
+          pi10["settings"]["kind"] is None
+          and pi10["settings"]["frequency"] is None)
+
+    # ---------- parse_executor_intent ----------
+    pi_e = FakeLLM('{"action": "extend", "task_code": "task-003", '
+                   '"deadline": "2026-12-04", "reason": "жду доступы"}') \
+        .parse_executor_intent("перенеси TASK-003 на пятницу, жду доступы",
+                               today=date(2026, 11, 30), tasks=[])
+    check("exec_intent: extend с кодом и датой",
+          pi_e["action"] == "extend" and pi_e["task_code"] == "TASK-003"
+          and pi_e["deadline"] == "2026-12-04"
+          and pi_e["reason"] == "жду доступы", str(pi_e))
+
+    pi_e2 = FakeLLM('{"action": "mytasks", "task_code": null, '
+                    '"deadline": null, "reason": ""}') \
+        .parse_executor_intent("что мне делать?", today=date(2026, 11, 30),
+                               tasks=[])
+    check("exec_intent: mytasks", pi_e2["action"] == "mytasks")
+
+    disable_llm()
+    check("exec_intent: без LLM → None",
+          LLMModule().parse_executor_intent(
+              "x", today=date(2026, 11, 30), tasks=[]) is None)
+
     pi4 = FakeLLM("не json").parse_pm_intent(
         "x", today=date(2026, 11, 30), projects=[], users=[], author_name="A")
     check("pm_intent: мусор → None", pi4 is None)

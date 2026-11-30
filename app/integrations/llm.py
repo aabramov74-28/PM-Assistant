@@ -65,8 +65,8 @@ PM_INTENT_PROMPT = (
     "Ты — ассистент проектного офиса. PM пишет свободным текстом. "
     "Определи намерение и верни СТРОГО JSON без пояснений и "
     "markdown-обёрток:\n"
-    '{"action": "create_task|add_member|members|digest|report|tasks|'
-    'mytasks|unknown", '
+    '{"action": "create_task|add_member|members|new_project|settings|'
+    'digest|report|tasks|mytasks|unknown", '
     '"task": {"title": "название" или null, "description": "", '
     '"project": "код или название проекта из списка" или null, '
     '"assignee": "имя или @username из списка, либо self (мне/себе/сам)" '
@@ -76,12 +76,22 @@ PM_INTENT_PROMPT = (
     '"member": {"name": "имя и фамилия нового участника" или null, '
     '"username": "@username без @" или null, "email": "почта" или null, '
     '"role": "executor|pm|supervisor" или null} или null, '
+    '"project_new": {"name": "название нового проекта" или null, '
+    '"code": "код латиницей, если PM его назвал" или null} или null, '
+    '"settings": {"project": "проект из списка" или null, '
+    '"kind": "check|report" или null, '
+    '"frequency": "daily|twice_weekly|weekly" или null} или null, '
     '"project": "проект из списка для report|tasks, иначе null"}\n'
     "create_task — постановка задачи («поставь задачу», «надо сделать X "
     "к пятнице», «Марии подготовить отчёт»); add_member — регистрация "
     "участника («зарегистрируй», «добавь исполнителя», «новый человек "
     "в команде»); members — список участников/команды («покажи "
-    "исполнителей», «кто в команде», «список участников»); digest — "
+    "исполнителей», «кто в команде»); new_project — создание проекта "
+    "(«создай проект», «новый проект»); settings — изменение частоты "
+    "проверок/отчётов проекта («сделай отчёты по MBANK раз в неделю», "
+    "«проверки по FRAUD два раза в неделю»: daily = 1 раз/день/каждый "
+    "день, twice_weekly = 2 раза в неделю, weekly = 1 раз в неделю; "
+    "kind: check — проверки исполнения, report — отчёты); digest — "
     "дайджест/сводка дня; report — статус-отчёт; tasks — активные задачи "
     "(все или проекта); mytasks — задачи самого PM. "
     "Неясный запрос — unknown.\n"
@@ -90,7 +100,24 @@ PM_INTENT_PROMPT = (
     "low при «несрочно», иначе normal; task заполняй только для "
     "create_task, member — только для add_member (role: «исполнитель» → "
     "executor, «PM/руководитель проекта» → pm, «супервайзер/наблюдатель» "
-    "→ supervisor; неясно — executor). Никаких выдуманных фактов."
+    "→ supervisor; неясно — executor), project_new — только для "
+    "new_project, settings — только для settings. "
+    "Никаких выдуманных фактов."
+)
+
+EXECUTOR_INTENT_PROMPT = (
+    "Ты — ассистент проектного офиса. Исполнитель пишет свободным текстом. "
+    "Определи намерение и верни СТРОГО JSON без пояснений и "
+    "markdown-обёрток:\n"
+    '{"action": "extend|mytasks|unknown", '
+    '"task_code": "TASK-NNN" или null, '
+    '"deadline": "YYYY-MM-DD" или null, '
+    '"reason": "причина переноса или пустая строка"}\n'
+    "extend — просьба перенести срок («перенеси TASK-003 на пятницу», "
+    "«не успеваю по TASK-002, нужно ещё 3 дня»); mytasks — «мои задачи», "
+    "«что мне делать». Неясный запрос — unknown.\n"
+    "Даты — от сегодняшнего дня в контексте. task_code бери только из "
+    "текста или списка задач, не выдумывай."
 )
 
 FALLBACK = {"status": "unclear", "progress": None, "comment": ""}
@@ -266,8 +293,9 @@ class LLMModule:
             self._log("bad_pm_intent_json", content[:200])
             return None
         action = parsed.get("action")
-        if action not in ("create_task", "add_member", "members", "digest",
-                          "report", "tasks", "mytasks", "unknown"):
+        if action not in ("create_task", "add_member", "members",
+                          "new_project", "settings", "digest", "report",
+                          "tasks", "mytasks", "unknown"):
             action = "unknown"
         task = parsed.get("task")
         member = parsed.get("member")
@@ -285,13 +313,70 @@ class LLMModule:
             }
         else:
             member = None
+        project_new = parsed.get("project_new")
+        if isinstance(project_new, dict):
+            project_new = {
+                "name": (str(project_new["name"]).strip()
+                         if project_new.get("name") else None),
+                "code": (str(project_new["code"]).strip().upper()
+                         if project_new.get("code") else None),
+            }
+        else:
+            project_new = None
+        settings = parsed.get("settings")
+        if isinstance(settings, dict):
+            s_kind = settings.get("kind")
+            s_freq = settings.get("frequency")
+            settings = {
+                "project": (str(settings["project"]).strip()
+                            if settings.get("project") else None),
+                "kind": s_kind if s_kind in ("check", "report") else None,
+                "frequency": (s_freq if s_freq in
+                              ("daily", "twice_weekly", "weekly") else None),
+            }
+        else:
+            settings = None
         return {
             "action": action,
             "task": self._norm_task_fields(task)
                     if isinstance(task, dict) else None,
             "member": member,
+            "project_new": project_new,
+            "settings": settings,
             "project": (str(parsed["project"]).strip()
                         if parsed.get("project") else None),
+        }
+
+    def parse_executor_intent(self, text: str, *, today, tasks: list) -> dict | None:
+        """Свободный текст исполнителя -> {action, task_code, deadline, reason}.
+
+        actions: extend | mytasks | unknown. None при деградации.
+        """
+        if not self.enabled:
+            return None
+        tasks_ctx = "; ".join(
+            f"{t['code']} — {t['title']} (до {t['deadline']})"
+            for t in tasks) or "—"
+        content = self._chat(
+            EXECUTOR_INTENT_PROMPT,
+            f"Сегодня: {today.isoformat()}.\n"
+            f"Задачи исполнителя: {tasks_ctx}.\n\nТекст: {text}")
+        if content is None:
+            return None
+        parsed = self._extract_json(content)
+        if not isinstance(parsed, dict):
+            self._log("bad_exec_intent_json", content[:200])
+            return None
+        action = parsed.get("action")
+        if action not in ("extend", "mytasks", "unknown"):
+            action = "unknown"
+        return {
+            "action": action,
+            "task_code": (str(parsed["task_code"]).strip().upper()
+                          if parsed.get("task_code") else None),
+            "deadline": (str(parsed["deadline"]).strip()
+                         if parsed.get("deadline") else None),
+            "reason": str(parsed.get("reason") or ""),
         }
 
     def parse_supervisor_intent(self, text: str, *, projects: list) -> dict | None:
