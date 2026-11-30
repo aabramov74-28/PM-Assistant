@@ -196,6 +196,30 @@ def main() -> None:
     check("pm_intent: неизвестное действие → unknown",
           pi3["action"] == "unknown")
 
+    payload_member = (
+        '{"action": "add_member", "task": null, '
+        '"member": {"name": "Иван Петров", "username": "@ipetrov", '
+        '"email": "i.petrov@bank.ru", "role": "executor"}, "project": null}')
+    pi5 = FakeLLM(payload_member).parse_pm_intent(
+        "зарегистрируй исполнителя Иван Петров, @ipetrov, i.petrov@bank.ru",
+        today=date(2026, 11, 30), projects=r.list_projects(),
+        users=r.list_users(), author_name="A")
+    check("pm_intent: add_member с полями",
+          pi5["action"] == "add_member"
+          and pi5["member"]["name"] == "Иван Петров"
+          and pi5["member"]["username"] == "ipetrov"
+          and pi5["member"]["role"] == "executor", str(pi5))
+
+    payload_member_bad = (
+        '{"action": "add_member", "task": null, '
+        '"member": {"name": "Новый Человек", "username": null, '
+        '"email": null, "role": "boss"}, "project": null}')
+    pi6 = FakeLLM(payload_member_bad).parse_pm_intent(
+        "добавь нового человека", today=date(2026, 11, 30),
+        projects=r.list_projects(), users=r.list_users(), author_name="A")
+    check("pm_intent: левая роль участника → None (дефолт в боте)",
+          pi6["member"]["role"] is None and pi6["member"]["username"] is None)
+
     pi4 = FakeLLM("не json").parse_pm_intent(
         "x", today=date(2026, 11, 30), projects=[], users=[], author_name="A")
     check("pm_intent: мусор → None", pi4 is None)

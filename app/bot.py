@@ -1033,7 +1033,37 @@ async def free_text(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
             await _free_task_draft(update, context, user, intent["task"])
             return
         context.user_data.pop("nl_pending", None)
-        if action == "digest":
+        if action == "add_member":
+            member = intent["member"] or {}
+            name = member.get("name")
+            if not name:
+                await update.message.reply_text(
+                    "Кого зарегистрировать? Напишите, например:\n"
+                    "«добавь исполнителя Иван Петров, @ipetrov, "
+                    "i.petrov@bank.ru»")
+                return
+            role = member.get("role") or "executor"
+            if member.get("username") and r.get_user_by_username(
+                    member["username"]):
+                await update.message.reply_text(
+                    f"⚠️ @{member['username']} уже зарегистрирован.")
+                return
+            if member.get("email") and r.get_user_by_email(member["email"]):
+                await update.message.reply_text(
+                    f"⚠️ {member['email']} уже зарегистрирован.")
+                return
+            new_user = r.create_invited_user(
+                name=name, role=role, author_id=user["id"],
+                username=member.get("username"), email=member.get("email"))
+            bot_username = (await context.application.bot.get_me()).username
+            link = (f"https://t.me/{bot_username}"
+                    f"?start=inv_{new_user['invite_token']}")
+            await update.message.reply_text(
+                f"✅ Участник добавлен: {new_user['name']} "
+                f"({ROLE_LABELS[new_user['role']]}).\n\n"
+                f"Отправьте ему ссылку-приглашение — аккаунт привяжется "
+                f"автоматически:\n{link}")
+        elif action == "digest":
             await update.message.reply_text(
                 build_daily_digest(r, date.today(), llm=llm))
         elif action == "report":
@@ -1064,6 +1094,8 @@ async def free_text(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
                 "Не понял запрос. Я умею:\n"
                 "· поставить задачу — «Марии подготовить контур к пятнице, "
                 "срочно» или «себе: созвон завтра»\n"
+                "· зарегистрировать участника — «добавь исполнителя "
+                "Иван Петров, @ipetrov»\n"
                 "· показать дайджест — «что нового сегодня?»\n"
                 "· прислать отчёт — «отчёт по MBANK»\n"
                 "· список задач — «что в работе?»\n"

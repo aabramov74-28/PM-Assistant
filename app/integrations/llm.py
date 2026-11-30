@@ -65,22 +65,30 @@ PM_INTENT_PROMPT = (
     "Ты — ассистент проектного офиса. PM пишет свободным текстом. "
     "Определи намерение и верни СТРОГО JSON без пояснений и "
     "markdown-обёрток:\n"
-    '{"action": "create_task|digest|report|tasks|mytasks|unknown", '
+    '{"action": "create_task|add_member|digest|report|tasks|mytasks|'
+    'unknown", '
     '"task": {"title": "название" или null, "description": "", '
     '"project": "код или название проекта из списка" или null, '
     '"assignee": "имя или @username из списка, либо self (мне/себе/сам)" '
     "или null, "
     '"deadline": "YYYY-MM-DD" или null, "priority": "low|normal|high"} '
     "или null, "
+    '"member": {"name": "имя и фамилия нового участника" или null, '
+    '"username": "@username без @" или null, "email": "почта" или null, '
+    '"role": "executor|pm|supervisor" или null} или null, '
     '"project": "проект из списка для report|tasks, иначе null"}\n'
     "create_task — постановка задачи («поставь задачу», «надо сделать X "
-    "к пятнице», «Марии подготовить отчёт»); digest — дайджест/сводка "
-    "дня; report — статус-отчёт; tasks — активные задачи (все или "
-    "проекта); mytasks — задачи самого PM. Неясный запрос — unknown.\n"
+    "к пятнице», «Марии подготовить отчёт»); add_member — регистрация "
+    "участника («зарегистрируй», «добавь исполнителя», «новый человек "
+    "в команде»); digest — дайджест/сводка дня; report — статус-отчёт; "
+    "tasks — активные задачи (все или проекта); mytasks — задачи самого "
+    "PM. Неясный запрос — unknown.\n"
     "Правила: только проекты и люди из приведённых списков; даты — от "
     "сегодняшнего дня в контексте; priority — high при «срочно/важно», "
     "low при «несрочно», иначе normal; task заполняй только для "
-    "create_task. Никаких выдуманных фактов."
+    "create_task, member — только для add_member (role: «исполнитель» → "
+    "executor, «PM/руководитель проекта» → pm, «супервайзер/наблюдатель» "
+    "→ supervisor; неясно — executor). Никаких выдуманных фактов."
 )
 
 FALLBACK = {"status": "unclear", "progress": None, "comment": ""}
@@ -256,14 +264,30 @@ class LLMModule:
             self._log("bad_pm_intent_json", content[:200])
             return None
         action = parsed.get("action")
-        if action not in ("create_task", "digest", "report", "tasks",
-                          "mytasks", "unknown"):
+        if action not in ("create_task", "add_member", "digest", "report",
+                          "tasks", "mytasks", "unknown"):
             action = "unknown"
         task = parsed.get("task")
+        member = parsed.get("member")
+        if isinstance(member, dict):
+            m_role = member.get("role")
+            member = {
+                "name": (str(member["name"]).strip()
+                         if member.get("name") else None),
+                "username": (str(member["username"]).strip().lstrip("@")
+                             if member.get("username") else None),
+                "email": (str(member["email"]).strip()
+                          if member.get("email") else None),
+                "role": m_role if m_role in ("executor", "pm",
+                                             "supervisor") else None,
+            }
+        else:
+            member = None
         return {
             "action": action,
             "task": self._norm_task_fields(task)
                     if isinstance(task, dict) else None,
+            "member": member,
             "project": (str(parsed["project"]).strip()
                         if parsed.get("project") else None),
         }
