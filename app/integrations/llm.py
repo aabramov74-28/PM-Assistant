@@ -61,6 +61,28 @@ SUPERVISOR_INTENT_PROMPT = (
     "«что в работе»). Неясный запрос — unknown."
 )
 
+PM_INTENT_PROMPT = (
+    "Ты — ассистент проектного офиса. PM пишет свободным текстом. "
+    "Определи намерение и верни СТРОГО JSON без пояснений и "
+    "markdown-обёрток:\n"
+    '{"action": "create_task|digest|report|tasks|mytasks|unknown", '
+    '"task": {"title": "название" или null, "description": "", '
+    '"project": "код или название проекта из списка" или null, '
+    '"assignee": "имя или @username из списка, либо self (мне/себе/сам)" '
+    "или null, "
+    '"deadline": "YYYY-MM-DD" или null, "priority": "low|normal|high"} '
+    "или null, "
+    '"project": "проект из списка для report|tasks, иначе null"}\n'
+    "create_task — постановка задачи («поставь задачу», «надо сделать X "
+    "к пятнице», «Марии подготовить отчёт»); digest — дайджест/сводка "
+    "дня; report — статус-отчёт; tasks — активные задачи (все или "
+    "проекта); mytasks — задачи самого PM. Неясный запрос — unknown.\n"
+    "Правила: только проекты и люди из приведённых списков; даты — от "
+    "сегодняшнего дня в контексте; priority — high при «срочно/важно», "
+    "low при «несрочно», иначе normal; task заполняй только для "
+    "create_task. Никаких выдуманных фактов."
+)
+
 FALLBACK = {"status": "unclear", "progress": None, "comment": ""}
 VALID_STATUSES = ("in_progress", "on_review", "blocked", "done", "unclear")
 
@@ -158,6 +180,23 @@ class LLMModule:
             self._log("summarized", context[:100] or "digest")
         return result
 
+    @staticmethod
+    def _norm_task_fields(parsed: dict) -> dict:
+        """Нормализация полей задачи из ответа модели."""
+        priority = parsed.get("priority")
+        return {
+            "title": (str(parsed["title"]).strip()
+                      if parsed.get("title") else None),
+            "description": str(parsed.get("description") or ""),
+            "project": (str(parsed["project"]).strip()
+                        if parsed.get("project") else None),
+            "assignee": (str(parsed["assignee"]).strip()
+                         if parsed.get("assignee") else None),
+            "deadline": (str(parsed["deadline"]).strip()
+                         if parsed.get("deadline") else None),
+            "priority": priority if priority in ("low", "normal", "high") else "normal",
+        }
+
     def parse_task_request(self, text: str, *, today, projects: list,
                            users: list, author_name: str) -> dict | None:
         """Свободный текст PM -> параметры задачи. None при деградации.
@@ -187,18 +226,46 @@ class LLMModule:
         if not isinstance(parsed, dict):
             self._log("bad_task_json", content[:200])
             return None
-        priority = parsed.get("priority")
+        return self._norm_task_fields(parsed)
+
+    def parse_pm_intent(self, text: str, *, today, projects: list,
+                        users: list, author_name: str) -> dict | None:
+        """Свободный текст PM -> намерение и параметры. None при деградации.
+
+        Возвращает {"action": create_task|digest|report|tasks|mytasks|unknown,
+                    "task": <поля задачи|None>, "project": <строка|None>}.
+        """
+        if not self.enabled:
+            return None
+        projects_ctx = "; ".join(f"{p['code']} — {p['name']}" for p in projects) or "—"
+        users_ctx = "; ".join(
+            f"{u['name']}" + (f" (@{u['username']})" if u["username"] else "")
+            for u in users) or "—"
+        context = (
+            f"Сегодня: {today.isoformat()}.\n"
+            f"PM: {author_name}.\n"
+            f"Проекты: {projects_ctx}.\n"
+            f"Участники: {users_ctx}.\n\n"
+            f"Текст PM: {text}"
+        )
+        content = self._chat(PM_INTENT_PROMPT, context)
+        if content is None:
+            return None
+        parsed = self._extract_json(content)
+        if not isinstance(parsed, dict):
+            self._log("bad_pm_intent_json", content[:200])
+            return None
+        action = parsed.get("action")
+        if action not in ("create_task", "digest", "report", "tasks",
+                          "mytasks", "unknown"):
+            action = "unknown"
+        task = parsed.get("task")
         return {
-            "title": (str(parsed["title"]).strip()
-                      if parsed.get("title") else None),
-            "description": str(parsed.get("description") or ""),
+            "action": action,
+            "task": self._norm_task_fields(task)
+                    if isinstance(task, dict) else None,
             "project": (str(parsed["project"]).strip()
                         if parsed.get("project") else None),
-            "assignee": (str(parsed["assignee"]).strip()
-                         if parsed.get("assignee") else None),
-            "deadline": (str(parsed["deadline"]).strip()
-                         if parsed.get("deadline") else None),
-            "priority": priority if priority in ("low", "normal", "high") else "normal",
         }
 
     def parse_supervisor_intent(self, text: str, *, projects: list) -> dict | None:

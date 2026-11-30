@@ -165,6 +165,47 @@ def main() -> None:
     check("intent: без LLM → None",
           LLMModule().parse_supervisor_intent("отчёт", projects=[]) is None)
 
+    # ---------- parse_pm_intent ----------
+    enable_llm()
+    payload_task = (
+        '{"action": "create_task", "task": {"title": "Сверстать отчёт", '
+        '"description": "", "project": "MBANK", "assignee": "@msidorova", '
+        '"deadline": "2026-12-04", "priority": "normal"}, "project": null}')
+    pi = FakeLLM(payload_task).parse_pm_intent(
+        "поставь задачу Марии сверстать отчёт к пятнице",
+        today=date(2026, 11, 30), projects=r.list_projects(),
+        users=r.list_users(), author_name="Андрей Абрамов")
+    check("pm_intent: create_task с полями",
+          pi["action"] == "create_task"
+          and pi["task"]["title"] == "Сверстать отчёт"
+          and pi["task"]["assignee"] == "@msidorova"
+          and pi["task"]["deadline"] == "2026-12-04", str(pi))
+
+    pi2 = FakeLLM('{"action": "report", "task": null, "project": "FRAUD"}') \
+        .parse_pm_intent("пришли отчёт по антифроду", today=date(2026, 11, 30),
+                         projects=r.list_projects(), users=r.list_users(),
+                         author_name="A")
+    check("pm_intent: report по проекту",
+          pi2["action"] == "report" and pi2["project"] == "FRAUD"
+          and pi2["task"] is None)
+
+    pi3 = FakeLLM('{"action": "hack", "task": null, "project": null}') \
+        .parse_pm_intent("привет", today=date(2026, 11, 30),
+                         projects=r.list_projects(), users=r.list_users(),
+                         author_name="A")
+    check("pm_intent: неизвестное действие → unknown",
+          pi3["action"] == "unknown")
+
+    pi4 = FakeLLM("не json").parse_pm_intent(
+        "x", today=date(2026, 11, 30), projects=[], users=[], author_name="A")
+    check("pm_intent: мусор → None", pi4 is None)
+
+    disable_llm()
+    check("pm_intent: без LLM → None",
+          LLMModule().parse_pm_intent(
+              "x", today=date(2026, 11, 30), projects=[], users=[],
+              author_name="A") is None)
+
     # ---------- миграция роли supervisor ----------
     tmp = Path(tempfile.mkdtemp()) / "old.db"
     conn = sqlite3.connect(tmp)

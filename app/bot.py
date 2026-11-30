@@ -534,23 +534,10 @@ def _nl_resolve(context: ContextTypes.DEFAULT_TYPE, parsed: dict,
     return params, None
 
 
-async def _nl_parse_and_reply(update: Update, context: ContextTypes.DEFAULT_TYPE) -> int:
+async def _nl_show_confirm(update: Update, context: ContextTypes.DEFAULT_TYPE,
+                           params: dict, author) -> int:
+    """Черновик задачи с кнопками подтверждения (общий для /task и NL)."""
     r = repo(context)
-    author = current_user(update, context)
-    llm = LLMModule(r)
-    users = [u for u in r.list_users() if u["role"] in ("executor", "pm", "admin")]
-    parsed = llm.parse_task_request(
-        context.user_data["nl_text"], today=date.today(),
-        projects=r.list_projects(), users=users, author_name=author["name"])
-    if parsed is None:
-        await update.message.reply_text(
-            "LLM не смогла разобрать текст. Попробуйте переформулировать "
-            "или используйте пошаговый мастер: /newtask")
-        return ConversationHandler.END
-    params, question = _nl_resolve(context, parsed, author)
-    if question:
-        await update.message.reply_text(f"❓ {question}")
-        return NL_CLARIFY
     context.user_data["nl_params"] = params
     project = r.get_project(params["project_id"])
     assignee = r.get_user(params["assignee_id"])
@@ -569,6 +556,26 @@ async def _nl_parse_and_reply(update: Update, context: ContextTypes.DEFAULT_TYPE
         f"Описание: {params['description'] or '—'}",
         reply_markup=InlineKeyboardMarkup(keyboard))
     return NL_CONFIRM
+
+
+async def _nl_parse_and_reply(update: Update, context: ContextTypes.DEFAULT_TYPE) -> int:
+    r = repo(context)
+    author = current_user(update, context)
+    llm = LLMModule(r)
+    users = [u for u in r.list_users() if u["role"] in ("executor", "pm", "admin")]
+    parsed = llm.parse_task_request(
+        context.user_data["nl_text"], today=date.today(),
+        projects=r.list_projects(), users=users, author_name=author["name"])
+    if parsed is None:
+        await update.message.reply_text(
+            "LLM не смогла разобрать текст. Попробуйте переформулировать "
+            "или используйте пошаговый мастер: /newtask")
+        return ConversationHandler.END
+    params, question = _nl_resolve(context, parsed, author)
+    if question:
+        await update.message.reply_text(f"❓ {question}")
+        return NL_CLARIFY
+    return await _nl_show_confirm(update, context, params, author)
 
 
 async def nl_confirm(update: Update, context: ContextTypes.DEFAULT_TYPE) -> int:
@@ -926,23 +933,49 @@ async def report_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None
 
 # ------------------------------------------------- свободный текст
 
-async def free_text(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
-    """Сообщения вне диалогов и команд.
+STATUS_SHORTCUT = re.compile(r"^(TASK-\d{3,})\s+(.+)$", re.IGNORECASE | re.DOTALL)
 
-    Супервайзер: запрос свободным языком — LLM определяет интент
-    (дайджест / отчёт / задачи) и выполняет его. PM — подсказка про /task,
-    исполнитель — про /status.
+
+async def _free_task_draft(update: Update, context: ContextTypes.DEFAULT_TYPE,
+                           user, task_fields: dict | None) -> None:
+    """PM просит задачу свободным текстом: сопоставление с БД,
+    уточнение или черновик с кнопками (без ConversationHandler)."""
+    parsed = task_fields or {}
+    params, question = _nl_resolve(context, parsed, user)
+    if question:
+        await update.message.reply_text(f"❓ {question}")
+        return
+    context.user_data.pop("nl_pending", None)
+    await _nl_show_confirm(update, context, params, user)
+
+
+async def free_text(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    """Сообщения вне диалогов и команд — управление свободным языком.
+
+    Супервайзер: дайджест / отчёт / задачи по запросу.
+    PM: постановка задачи, дайджест, отчёт, списки — через LLM-интенты.
+    Исполнитель: «TASK-NNN комментарий» — обновление статуса без /status.
     """
     user = current_user(update, context)
     if not user:
         await update.message.reply_text("Сначала зарегистрируйтесь: /start")
         return
     text = update.message.text.strip()
+    r = repo(context)
 
+    # --- исполнитель (и любой пользователь): «TASK-NNN текст» = статус ---
+    m = STATUS_SHORTCUT.match(text)
+    if m and not is_supervisor(user):
+        task = r.get_task_by_code(m.group(1))
+        if task:
+            context.user_data["st_task_id"] = task["id"]
+            await _apply_status_text(update, context, m.group(2).strip())
+            return
+
+    # --- супервайзер: только чтение ---
     if is_supervisor(user):
-        llm = LLMModule(repo(context))
-        intent = llm.parse_supervisor_intent(
-            text, projects=repo(context).list_projects())
+        llm = LLMModule(r)
+        intent = llm.parse_supervisor_intent(text, projects=r.list_projects())
         if intent is None:
             await update.message.reply_text(
                 "LLM не подключена, поэтому доступны команды:\n"
@@ -952,16 +985,15 @@ async def free_text(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
         action = intent["action"]
         project = None
         if intent["project"]:
-            found = find_projects(repo(context), intent["project"])
+            found = find_projects(r, intent["project"])
             if len(found) == 1:
                 project = found[0]
         if action == "digest":
             await update.message.reply_text(
-                build_daily_digest(repo(context), date.today(), llm=llm))
+                build_daily_digest(r, date.today(), llm=llm))
         elif action == "report":
             await _send_report(update, context, user, project)
         elif action == "tasks":
-            r = repo(context)
             tasks = r.list_tasks(project_id=project["id"] if project else None,
                                  statuses=ACTIVE_STATUSES)
             scope = f"проекта {project['code']}" if project else "портфеля"
@@ -975,14 +1007,74 @@ async def free_text(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
                 "· список активных задач — «какие задачи в работе?»")
         return
 
+    # --- PM: маршрутизация намерений ---
     if is_pm(user, update.effective_user.id):
-        await update.message.reply_text(
-            "Чтобы поставить задачу свободным текстом: /task <описание>.\n"
-            "Все команды: /help")
-    else:
-        await update.message.reply_text(
-            "Чтобы обновить статус задачи: /status TASK-NNN <текст>.\n"
-            "Все команды: /help")
+        if not Settings.llm_enabled():
+            await update.message.reply_text(
+                "Свободный текст требует подключённой LLM. "
+                "Пока — команды: /task, /digest, /report, /tasks, /help")
+            return
+        pending = context.user_data.get("nl_pending")
+        full_text = f"{pending}. {text}" if pending else text
+        llm = LLMModule(r)
+        users = [u for u in r.list_users()
+                 if u["role"] in ("executor", "pm", "admin")]
+        intent = llm.parse_pm_intent(
+            full_text, today=date.today(), projects=r.list_projects(),
+            users=users, author_name=user["name"])
+        if intent is None:
+            await update.message.reply_text(
+                "Не смог разобрать сообщение. Попробуйте иначе "
+                "или используйте команды: /help")
+            return
+        action = intent["action"]
+        if action == "create_task":
+            context.user_data["nl_pending"] = full_text
+            await _free_task_draft(update, context, user, intent["task"])
+            return
+        context.user_data.pop("nl_pending", None)
+        if action == "digest":
+            await update.message.reply_text(
+                build_daily_digest(r, date.today(), llm=llm))
+        elif action == "report":
+            project = None
+            if intent["project"]:
+                found = find_projects(r, intent["project"])
+                if len(found) == 1:
+                    project = found[0]
+            await _send_report(update, context, user, project)
+        elif action == "tasks":
+            project = None
+            if intent["project"]:
+                found = find_projects(r, intent["project"])
+                if len(found) == 1:
+                    project = found[0]
+            tasks = r.list_tasks(project_id=project["id"] if project else None,
+                                 statuses=ACTIVE_STATUSES)
+            scope = f"проекта {project['code']}" if project else "портфеля"
+            await update.message.reply_text(
+                f"📋 Активные задачи {scope}:\n\n" + format_task_list(tasks, r))
+        elif action == "mytasks":
+            tasks = r.list_tasks(assignee_id=user["id"],
+                                 statuses=ACTIVE_STATUSES)
+            await update.message.reply_text(
+                "📋 Ваши активные задачи:\n\n" + format_task_list(tasks, r))
+        else:
+            await update.message.reply_text(
+                "Не понял запрос. Я умею:\n"
+                "· поставить задачу — «Марии подготовить контур к пятнице, "
+                "срочно» или «себе: созвон завтра»\n"
+                "· показать дайджест — «что нового сегодня?»\n"
+                "· прислать отчёт — «отчёт по MBANK»\n"
+                "· список задач — «что в работе?»\n"
+                "Команды: /help")
+        return
+
+    # --- исполнитель: прочий текст ---
+    await update.message.reply_text(
+        "Чтобы обновить статус задачи, напишите код и текст: "
+        "«TASK-001 всё готово, жду проверки» — или команду "
+        "/status TASK-NNN.\nВсе команды: /help")
 
 
 # ---------------------------------------------------------------- прочее
@@ -1007,10 +1099,14 @@ async def help_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
         "/report [CODE] — статус-отчёт .docx за неделю\n"
         "\nДля супервайзера (только чтение):\n"
         "/digest, /report [CODE], /tasks — или просто напишите запрос "
-        "своими словами, например «пришли отчёт по MBANK»")
+        "своими словами, например «пришли отчёт по MBANK»\n"
+        "\n💬 Можно без команд: PM — «поставь задачу Марии ... к пятнице», "
+        "«что нового?», «отчёт по MBANK»; исполнитель — «TASK-001 всё "
+        "готово» (обновление статуса текстом)")
 
 
 async def cancel(update: Update, context: ContextTypes.DEFAULT_TYPE) -> int:
+    context.user_data.pop("nl_pending", None)
     await update.message.reply_text("Отменено.")
     return ConversationHandler.END
 
@@ -1089,7 +1185,10 @@ def register_handlers(app: Application) -> None:
     app.add_handler(CommandHandler("digest", digest_cmd))
     app.add_handler(CommandHandler("report", report_cmd))
     app.add_handler(CommandHandler("help", help_cmd))
+    app.add_handler(CommandHandler("cancel", cancel))
     app.add_handler(CallbackQueryHandler(extend_decision, pattern=r"^ext:"))
     app.add_handler(CallbackQueryHandler(quick_status, pattern=r"^qs:"))
-    # Свободный текст вне диалогов — последним (супервайзер: NL-запросы)
+    # Подтверждение задачи из свободного текста (вне диалога /task)
+    app.add_handler(CallbackQueryHandler(nl_confirm, pattern=r"^nl_confirm:"))
+    # Свободный текст вне диалогов — последним (NL-маршрутизация по ролям)
     app.add_handler(MessageHandler(filters.TEXT & ~filters.COMMAND, free_text))
