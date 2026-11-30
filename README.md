@@ -196,7 +196,8 @@ MVP использует первый календарь аккаунта. От�
 1. В Yandex Cloud создайте сервисный аккаунт с ролью `ai.languageModels.user`
    и выпустите API-ключ.
 2. Заполните в `.env`: `LLM_API_KEY`, `LLM_FOLDER_ID` (ID каталога) и
-   `LLM_MODEL=gpt://<folder_id>/yandexgpt-lite/latest`.
+   `LLM_MODEL=gpt://<folder_id>/aliceai-llm-flash/latest`
+   (эконом-вариант; качественнее — `gpt://<folder_id>/yandexgpt/latest` — Pro 5.1).
 3. Перезапустите сервис. Проверка связи:
    `python -c "from app.integrations.llm import LLMModule; print(LLMModule().healthcheck())"`
 
