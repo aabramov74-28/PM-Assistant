@@ -15,10 +15,11 @@ from telegram.ext import (
 from .config import Settings
 from .integrations.calendar_sync import CalendarSync
 from .integrations.llm import LLMModule
-from .repository import ACTIVE_STATUSES, PRIORITY_LABELS, STATUS_LABELS, Repository
+from .repository import (ACTIVE_STATUSES, PRIORITY_LABELS, ROLE_LABELS,
+                         STATUS_LABELS, Repository)
 from .services import (FREQUENCY_LABELS, build_daily_digest,
-                       build_status_report_data, fmt_date, parse_member_list,
-                       task_line)
+                       build_status_report_data, find_assignees, find_projects,
+                       fmt_date, parse_member_list, task_line)
 
 log = logging.getLogger(__name__)
 
@@ -28,8 +29,10 @@ REG_NAME, REG_EMAIL, REG_ROLE = range(3)
 ST_TEXT = 20
 AM_NAME, AM_USERNAME, AM_EMAIL, AM_ROLE = range(30, 34)
 AT_LIST, AT_ROLE = range(40, 42)
+NL_CLARIFY, NL_CONFIRM = range(50, 52)
 
 TASK_CODE = re.compile(r"^TASK-\d{3,}$", re.IGNORECASE)
+SELF_WORDS = {"self", "me", "мне", "себе", "сам", "сама", "myself"}
 
 
 # ---------------------------------------------------------------- helpers
@@ -44,6 +47,15 @@ def current_user(update: Update, context: ContextTypes.DEFAULT_TYPE):
 
 def is_pm(user, tg_id: int) -> bool:
     return bool(user and user["role"] in ("pm", "admin")) or tg_id in Settings.ADMIN_TG_IDS
+
+
+def is_supervisor(user) -> bool:
+    """Внешний супервайзер: только чтение (дайджесты, отчёты, списки задач)."""
+    return bool(user and user["role"] == "supervisor")
+
+
+def can_read_reports(user, tg_id: int) -> bool:
+    return is_pm(user, tg_id) or is_supervisor(user)
 
 
 async def notify_pms(app: Application, text: str,
@@ -192,8 +204,11 @@ async def am_email(update: Update, context: ContextTypes.DEFAULT_TYPE) -> int:
     keyboard = [[
         InlineKeyboardButton("Исполнитель", callback_data="am_role:executor"),
         InlineKeyboardButton("PM", callback_data="am_role:pm"),
+        InlineKeyboardButton("Супервайзер", callback_data="am_role:supervisor"),
     ]]
-    await update.message.reply_text("Роль:", reply_markup=InlineKeyboardMarkup(keyboard))
+    await update.message.reply_text(
+        "Роль (супервайзер — внешний наблюдатель: только дайджесты и отчёты):",
+        reply_markup=InlineKeyboardMarkup(keyboard))
     return AM_ROLE
 
 
@@ -254,6 +269,7 @@ async def at_list(update: Update, context: ContextTypes.DEFAULT_TYPE) -> int:
     keyboard = [[
         InlineKeyboardButton("Исполнители", callback_data="at_role:executor"),
         InlineKeyboardButton("PM", callback_data="at_role:pm"),
+        InlineKeyboardButton("Супервайзеры", callback_data="at_role:supervisor"),
     ]]
     await update.message.reply_text(
         f"Распознано участников: {len(valid)}. Роль для всех:",
@@ -326,11 +342,16 @@ async def nt_title(update: Update, context: ContextTypes.DEFAULT_TYPE) -> int:
 async def nt_desc(update: Update, context: ContextTypes.DEFAULT_TYPE) -> int:
     text = update.message.text.strip()
     context.user_data["nt_desc"] = "" if text == "-" else text
+    author = current_user(update, context)
     users = [u for u in repo(context).list_users() if u["role"] in ("executor", "pm")]
-    keyboard = [[InlineKeyboardButton(
+    keyboard = []
+    if author:  # PM может ставить задачу самому себе
+        keyboard.append([InlineKeyboardButton(
+            "👤 Себе", callback_data=f"nt_assignee:{author['id']}")])
+    keyboard += [[InlineKeyboardButton(
         u["name"] if u["telegram_id"] else f"{u['name']} ⏳",
         callback_data=f"nt_assignee:{u['id']}")]
-        for u in users]
+        for u in users if not author or u["id"] != author["id"]]
     await update.message.reply_text("Исполнитель:",
                                     reply_markup=InlineKeyboardMarkup(keyboard))
     return NT_ASSIGNEE
@@ -361,19 +382,17 @@ async def nt_deadline(update: Update, context: ContextTypes.DEFAULT_TYPE) -> int
     return NT_PRIORITY
 
 
-async def nt_priority(update: Update, context: ContextTypes.DEFAULT_TYPE) -> int:
-    query = update.callback_query
-    await query.answer()
+async def _create_and_notify(update_or_query, context: ContextTypes.DEFAULT_TYPE,
+                             *, project_id: int, title: str, description: str,
+                             assignee_id: int, deadline: date,
+                             priority: str) -> None:
+    """Общее завершение постановки задачи: создание, календарь, уведомление."""
     r = repo(context)
-    author = current_user(update, context)
+    author = current_user(update_or_query, context)
     task = r.create_task(
-        project_id=context.user_data["nt_project_id"],
-        title=context.user_data["nt_title"],
-        description=context.user_data["nt_desc"],
-        assignee_id=context.user_data["nt_assignee_id"],
-        author_id=author["id"],
-        deadline=context.user_data["nt_deadline"],
-        priority=query.data.split(":")[1],
+        project_id=project_id, title=title, description=description,
+        assignee_id=assignee_id, author_id=author["id"],
+        deadline=deadline, priority=priority,
     )
     # FR-21: событие в календаре (если модуль настроен)
     calendar = CalendarSync(r)
@@ -383,11 +402,13 @@ async def nt_priority(update: Update, context: ContextTypes.DEFAULT_TYPE) -> int
     if event_id:
         r.set_calendar_event(task["id"], event_id)
 
-    assignee = r.get_user(task["assignee_id"])
-    project = r.get_project(task["project_id"])
-    await query.edit_message_text(
-        f"✅ Задача создана:\n{task_line(task, r, date.today())}")
-    if assignee["telegram_id"]:
+    if hasattr(update_or_query, "edit_message_text"):  # callback query
+        await update_or_query.edit_message_text(
+            f"✅ Задача создана:\n{task_line(task, r, date.today())}")
+    else:
+        await update_or_query.message.reply_text(
+            f"✅ Задача создана:\n{task_line(task, r, date.today())}")
+    if assignee["telegram_id"] and assignee["id"] != author["id"]:
         try:
             await context.application.bot.send_message(
                 assignee["telegram_id"],
@@ -396,6 +417,172 @@ async def nt_priority(update: Update, context: ContextTypes.DEFAULT_TYPE) -> int
                 f"Обновить статус: /status {task['code']}")
         except Exception as exc:
             log.warning("Уведомление исполнителю не доставлено: %s", exc)
+
+
+async def nt_priority(update: Update, context: ContextTypes.DEFAULT_TYPE) -> int:
+    query = update.callback_query
+    await query.answer()
+    await _create_and_notify(
+        query, context,
+        project_id=context.user_data["nt_project_id"],
+        title=context.user_data["nt_title"],
+        description=context.user_data["nt_desc"],
+        assignee_id=context.user_data["nt_assignee_id"],
+        deadline=context.user_data["nt_deadline"],
+        priority=query.data.split(":")[1],
+    )
+    return ConversationHandler.END
+
+
+# ------------------------------------------------- /task (свободный текст)
+
+async def task_nl_start(update: Update, context: ContextTypes.DEFAULT_TYPE) -> int:
+    """PM ставит задачу человеческим языком: /task <текст>.
+    LLM разбирает текст; недостающее уточняется диалогом."""
+    user = current_user(update, context)
+    if not is_pm(user, update.effective_user.id):
+        await update.message.reply_text("Создавать задачи может PM.")
+        return ConversationHandler.END
+    if not repo(context).list_projects():
+        await update.message.reply_text(
+            "Нет ни одного проекта. Создайте: /newproject CODE Название")
+        return ConversationHandler.END
+    if not Settings.llm_enabled():
+        await update.message.reply_text(
+            "Разбор свободного текста требует подключённой LLM "
+            "(не настроена: см. README → «Подключение LLM»). "
+            "Пока используйте пошаговый мастер: /newtask")
+        return ConversationHandler.END
+    text = " ".join(context.args).strip() if context.args else ""
+    if not text:
+        await update.message.reply_text(
+            "Опишите задачу свободным текстом, например:\n"
+            "«Марии подготовить тестовый контур антифрода к пятнице, срочно»\n"
+            "«себе: созвон с НБКИ завтра в рамках кредитного конвейера»\n\n"
+            "Отмена: /cancel")
+        context.user_data["nl_text"] = ""
+        return NL_CLARIFY
+    context.user_data["nl_text"] = text
+    return await _nl_parse_and_reply(update, context)
+
+
+async def nl_clarify(update: Update, context: ContextTypes.DEFAULT_TYPE) -> int:
+    """Ответ PM на уточняющий вопрос: дополняем исходный текст и перепарсиваем."""
+    addition = update.message.text.strip()
+    base = context.user_data.get("nl_text", "")
+    context.user_data["nl_text"] = f"{base}. {addition}" if base else addition
+    return await _nl_parse_and_reply(update, context)
+
+
+def _nl_resolve(context: ContextTypes.DEFAULT_TYPE, parsed: dict,
+                author) -> tuple[dict, str | None]:
+    """Сопоставление разобранного LLM черновика с БД.
+    Возвращает (параметры задачи, текст уточняющего вопроса|None)."""
+    r = repo(context)
+    params: dict = {"priority": parsed["priority"],
+                    "description": parsed["description"]}
+
+    title = parsed["title"]
+    if not title:
+        return params, "Как назовём задачу? (короткое название)"
+    params["title"] = title
+
+    if not parsed["project"]:
+        projects = r.list_projects()
+        listing = "\n".join(f"· {p['code']} — {p['name']}" for p in projects)
+        return params, f"К какому проекту отнести задачу?\n{listing}"
+    found = find_projects(r, parsed["project"])
+    if not found:
+        listing = "\n".join(f"· {p['code']} — {p['name']}"
+                            for p in r.list_projects())
+        return params, (f"Проект «{parsed['project']}» не найден. "
+                        f"Уточните:\n{listing}")
+    if len(found) > 1:
+        listing = "\n".join(f"· {p['code']} — {p['name']}" for p in found)
+        return params, f"Подходит несколько проектов, уточните:\n{listing}"
+    params["project_id"] = found[0]["id"]
+
+    if not parsed["assignee"]:
+        return params, ("Кому назначить задачу? (имя, @username "
+                        "или «себе»)")
+    if parsed["assignee"].strip().lower() in SELF_WORDS:
+        params["assignee_id"] = author["id"]
+    else:
+        found_u = find_assignees(r, parsed["assignee"])
+        if not found_u:
+            return params, (f"Исполнитель «{parsed['assignee']}» не найден "
+                            f"среди участников. Уточните имя или @username "
+                            f"(или «себе»).")
+        if len(found_u) > 1:
+            listing = "\n".join(f"· {u['name']}"
+                                + (f" (@{u['username']})" if u["username"] else "")
+                                for u in found_u)
+            return params, f"Найдено несколько человек, уточните:\n{listing}"
+        params["assignee_id"] = found_u[0]["id"]
+
+    if not parsed["deadline"]:
+        return params, "Какой дедлайн? (ДД.ММ.ГГГГ или «завтра», «в пятницу»)"
+    try:
+        params["deadline"] = date.fromisoformat(parsed["deadline"])
+    except ValueError:
+        parsed_human = parse_deadline(parsed["deadline"])
+        if parsed_human:
+            params["deadline"] = parsed_human
+        else:
+            return params, ("Не понял дату дедлайна. Введите ДД.ММ.ГГГГ "
+                            "или «завтра», «в пятницу».")
+    return params, None
+
+
+async def _nl_parse_and_reply(update: Update, context: ContextTypes.DEFAULT_TYPE) -> int:
+    r = repo(context)
+    author = current_user(update, context)
+    llm = LLMModule(r)
+    users = [u for u in r.list_users() if u["role"] in ("executor", "pm", "admin")]
+    parsed = llm.parse_task_request(
+        context.user_data["nl_text"], today=date.today(),
+        projects=r.list_projects(), users=users, author_name=author["name"])
+    if parsed is None:
+        await update.message.reply_text(
+            "LLM не смогла разобрать текст. Попробуйте переформулировать "
+            "или используйте пошаговый мастер: /newtask")
+        return ConversationHandler.END
+    params, question = _nl_resolve(context, parsed, author)
+    if question:
+        await update.message.reply_text(f"❓ {question}")
+        return NL_CLARIFY
+    context.user_data["nl_params"] = params
+    project = r.get_project(params["project_id"])
+    assignee = r.get_user(params["assignee_id"])
+    keyboard = [[
+        InlineKeyboardButton("✅ Создать", callback_data="nl_confirm:yes"),
+        InlineKeyboardButton("❌ Отмена", callback_data="nl_confirm:no"),
+    ]]
+    await update.message.reply_text(
+        f"Проверьте задачу:\n\n"
+        f"📌 {params['title']}\n"
+        f"Проект: {project['code']} — {project['name']}\n"
+        f"Исполнитель: {assignee['name']}"
+        f"{' (вы)' if assignee['id'] == author['id'] else ''}\n"
+        f"Дедлайн: {fmt_date(params['deadline'].isoformat())}\n"
+        f"Приоритет: {PRIORITY_LABELS[params['priority']]}\n"
+        f"Описание: {params['description'] or '—'}",
+        reply_markup=InlineKeyboardMarkup(keyboard))
+    return NL_CONFIRM
+
+
+async def nl_confirm(update: Update, context: ContextTypes.DEFAULT_TYPE) -> int:
+    query = update.callback_query
+    await query.answer()
+    if query.data.endswith(":no"):
+        await query.edit_message_text("Отменено. Задача не создана.")
+        return ConversationHandler.END
+    params = context.user_data["nl_params"]
+    await _create_and_notify(
+        query, context,
+        project_id=params["project_id"], title=params["title"],
+        description=params["description"], assignee_id=params["assignee_id"],
+        deadline=params["deadline"], priority=params["priority"])
     return ConversationHandler.END
 
 
@@ -420,8 +607,8 @@ async def mytasks(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
 
 async def tasks_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     user = current_user(update, context)
-    if not is_pm(user, update.effective_user.id):
-        await update.message.reply_text("Команда доступна PM.")
+    if not can_read_reports(user, update.effective_user.id):
+        await update.message.reply_text("Команда доступна PM и супервайзеру.")
         return
     r = repo(context)
     tasks = r.list_tasks(statuses=ACTIVE_STATUSES)
@@ -685,35 +872,117 @@ async def settings_set_cb(update: Update, context: ContextTypes.DEFAULT_TYPE) ->
 
 async def digest_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     user = current_user(update, context)
-    if not is_pm(user, update.effective_user.id):
-        await update.message.reply_text("Дайджест доступен PM.")
+    if not can_read_reports(user, update.effective_user.id):
+        await update.message.reply_text("Дайджест доступен PM и супервайзеру.")
         return
     await update.message.reply_text(
         build_daily_digest(repo(context), date.today(),
                            llm=LLMModule(repo(context))))
 
 
-async def report_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
-    """FR-18: статус-отчёт .docx по запросу (текущая неделя)."""
-    user = current_user(update, context)
-    if not is_pm(user, update.effective_user.id):
-        await update.message.reply_text("Отчёт доступен PM.")
-        return
+async def _send_report(update: Update, context: ContextTypes.DEFAULT_TYPE,
+                       user, project=None) -> None:
+    """Формирует и отправляет статус-отчёт .docx (весь портфель или проект)."""
     r = repo(context)
     today = date.today()
     week_start = today.fromordinal(today.toordinal() - today.weekday())
-    data = build_status_report_data(r, week_start, today)
-    path = f"status_report_{today.isoformat()}.docx"
+    data = build_status_report_data(r, week_start, today,
+                                    project_id=project["id"] if project else None)
     from .services import render_status_report_docx, report_facts_text
     llm = LLMModule(r)
     summary = llm.summarize(report_facts_text(data),
                             context="Еженедельный статус-отчёт портфеля проектов")
+    suffix = f"_{project['code']}" if project else ""
+    path = f"status_report_{today.isoformat()}{suffix}.docx"
     render_status_report_docx(data, path, summary=summary)
     r.audit("report_generated", user["id"], path)
+    caption = ("Статус-отчёт за текущую неделю"
+               + (f" по проекту {project['code']}" if project else "")
+               + " (сформирован автоматически из базы задач).")
     await update.message.reply_document(
         document=open(path, "rb"),
-        filename=f"Статус-отчёт_{today.isoformat()}.docx",
-        caption="Статус-отчёт за текущую неделю (сформирован автоматически из базы задач).")
+        filename=f"Статус-отчёт{suffix}_{today.isoformat()}.docx",
+        caption=caption)
+
+
+async def report_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    """FR-18: статус-отчёт .docx по запросу (текущая неделя).
+    Доступен PM и внешнему супервайзеру; /report CODE — по проекту."""
+    user = current_user(update, context)
+    if not can_read_reports(user, update.effective_user.id):
+        await update.message.reply_text("Отчёт доступен PM и супервайзеру.")
+        return
+    project = None
+    if context.args:
+        found = find_projects(repo(context), context.args[0])
+        if len(found) == 1:
+            project = found[0]
+        else:
+            await update.message.reply_text(
+                "Проект не найден или неоднозначен. Формат: /report [CODE]")
+            return
+    await _send_report(update, context, user, project)
+
+
+# ------------------------------------------------- свободный текст
+
+async def free_text(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    """Сообщения вне диалогов и команд.
+
+    Супервайзер: запрос свободным языком — LLM определяет интент
+    (дайджест / отчёт / задачи) и выполняет его. PM — подсказка про /task,
+    исполнитель — про /status.
+    """
+    user = current_user(update, context)
+    if not user:
+        await update.message.reply_text("Сначала зарегистрируйтесь: /start")
+        return
+    text = update.message.text.strip()
+
+    if is_supervisor(user):
+        llm = LLMModule(repo(context))
+        intent = llm.parse_supervisor_intent(
+            text, projects=repo(context).list_projects())
+        if intent is None:
+            await update.message.reply_text(
+                "LLM не подключена, поэтому доступны команды:\n"
+                "/digest — дайджест дня\n/report [CODE] — статус-отчёт .docx\n"
+                "/tasks — активные задачи")
+            return
+        action = intent["action"]
+        project = None
+        if intent["project"]:
+            found = find_projects(repo(context), intent["project"])
+            if len(found) == 1:
+                project = found[0]
+        if action == "digest":
+            await update.message.reply_text(
+                build_daily_digest(repo(context), date.today(), llm=llm))
+        elif action == "report":
+            await _send_report(update, context, user, project)
+        elif action == "tasks":
+            r = repo(context)
+            tasks = r.list_tasks(project_id=project["id"] if project else None,
+                                 statuses=ACTIVE_STATUSES)
+            scope = f"проекта {project['code']}" if project else "портфеля"
+            await update.message.reply_text(
+                f"📋 Активные задачи {scope}:\n\n" + format_task_list(tasks, r))
+        else:
+            await update.message.reply_text(
+                "Не понял запрос. Я могу прислать:\n"
+                "· дайджест дня — например «что нового сегодня?»\n"
+                "· статус-отчёт .docx — «пришли отчёт по MBANK»\n"
+                "· список активных задач — «какие задачи в работе?»")
+        return
+
+    if is_pm(user, update.effective_user.id):
+        await update.message.reply_text(
+            "Чтобы поставить задачу свободным текстом: /task <описание>.\n"
+            "Все команды: /help")
+    else:
+        await update.message.reply_text(
+            "Чтобы обновить статус задачи: /status TASK-NNN <текст>.\n"
+            "Все команды: /help")
 
 
 # ---------------------------------------------------------------- прочее
@@ -730,11 +999,15 @@ async def help_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
         "/newproject CODE Название — создать проект\n"
         "/addmember — добавить участника (ссылка-приглашение)\n"
         "/addteam — добавить команду списком\n"
-        "/newtask — мастер постановки задачи\n"
+        "/newtask — мастер постановки задачи (можно себе — кнопка «👤 Себе»)\n"
+        "/task <текст> — задача свободным языком (разбирает LLM)\n"
         "/tasks — активные задачи портфеля\n"
         "/settings — частота проверок и отчётов по проектам\n"
         "/digest — дайджест немедленно\n"
-        "/report — статус-отчёт .docx за неделю")
+        "/report [CODE] — статус-отчёт .docx за неделю\n"
+        "\nДля супервайзера (только чтение):\n"
+        "/digest, /report [CODE], /tasks — или просто напишите запрос "
+        "своими словами, например «пришли отчёт по MBANK»")
 
 
 async def cancel(update: Update, context: ContextTypes.DEFAULT_TYPE) -> int:
@@ -789,11 +1062,22 @@ def register_handlers(app: Application) -> None:
         },
         fallbacks=[CommandHandler("cancel", cancel)],
     )
+    task_nl_conv = ConversationHandler(
+        entry_points=[CommandHandler("task", task_nl_start)],
+        states={
+            NL_CLARIFY: [MessageHandler(filters.TEXT & ~filters.COMMAND,
+                                        nl_clarify)],
+            NL_CONFIRM: [CallbackQueryHandler(nl_confirm,
+                                              pattern=r"^nl_confirm:")],
+        },
+        fallbacks=[CommandHandler("cancel", cancel)],
+    )
     app.add_handler(reg_conv)
     app.add_handler(newtask_conv)
     app.add_handler(status_conv)
     app.add_handler(addmember_conv)
     app.add_handler(addteam_conv)
+    app.add_handler(task_nl_conv)
     app.add_handler(CommandHandler("newproject", newproject))
     app.add_handler(CommandHandler("mytasks", mytasks))
     app.add_handler(CommandHandler("tasks", tasks_cmd))
@@ -807,3 +1091,5 @@ def register_handlers(app: Application) -> None:
     app.add_handler(CommandHandler("help", help_cmd))
     app.add_handler(CallbackQueryHandler(extend_decision, pattern=r"^ext:"))
     app.add_handler(CallbackQueryHandler(quick_status, pattern=r"^qs:"))
+    # Свободный текст вне диалогов — последним (супервайзер: NL-запросы)
+    app.add_handler(MessageHandler(filters.TEXT & ~filters.COMMAND, free_text))

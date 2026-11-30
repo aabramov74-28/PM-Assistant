@@ -1,0 +1,206 @@
+"""Тесты NL-функций: разбор задач свободным текстом, интенты супервайзера,
+матчинг проектов/исполнителей, миграция роли supervisor.
+
+Запуск: python tests/test_nl.py
+"""
+
+from __future__ import annotations
+
+import sqlite3
+import sys
+import tempfile
+from datetime import date
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+
+from app.config import Settings
+from app.db import connect
+from app.integrations.llm import LLMModule
+from app.repository import Repository
+from app.services import find_assignees, find_projects
+
+FAILED = 0
+
+
+def check(name: str, condition: bool, detail: str = "") -> None:
+    global FAILED
+    mark = "✅" if condition else "❌"
+    if not condition:
+        FAILED += 1
+    print(f"{mark} {name}" + (f" — {detail}" if detail and not condition else ""))
+
+
+def make_repo():
+    tmp = Path(tempfile.mkdtemp())
+    conn = connect(tmp / "t.db")
+    r = Repository(conn)
+    pm = r.create_user("Андрей Абрамов", 1, "a@b.ru", role="pm", username="aabramov")
+    maria = r.create_user("Мария Сидорова", 2, None, username="msidorova")
+    maria2 = r.create_user("Мария Иванова", 3, None)
+    sup = r.create_user("Внешний Контролёр", 4, None, role="supervisor")
+    mbank = r.create_project("MBANK", "Мобильный банк 2.0")
+    fraud = r.create_project("FRAUD", "Антифрод-платформа")
+    return r, pm, maria, maria2, mbank, fraud
+
+
+def enable_llm() -> None:
+    Settings.LLM_BASE_URL = "https://llm.api.cloud.yandex.net/v1"
+    Settings.LLM_API_KEY = "k"
+    Settings.LLM_MODEL = "m"
+    Settings.LLM_FOLDER_ID = ""
+    Settings.LLM_AUTH_SCHEME = ""
+
+
+def disable_llm() -> None:
+    Settings.LLM_BASE_URL = Settings.LLM_API_KEY = Settings.LLM_MODEL = ""
+
+
+class FakeLLM(LLMModule):
+    """LLM без сети: _chat возвращает заранее заданный текст."""
+
+    def __init__(self, payload):
+        super().__init__()
+        self.enabled = True
+        self._payload = payload
+
+    def _chat(self, system, user, temperature=0.0):
+        return self._payload
+
+
+def main() -> None:
+    r, pm, maria, maria_i, mbank, fraud = make_repo()
+
+    # ---------- матчинг проектов ----------
+    check("find_projects: точный код", find_projects(r, "mbank")[0]["code"] == "MBANK")
+    check("find_projects: подстрока имени",
+          find_projects(r, "антифрод")[0]["code"] == "FRAUD")
+    check("find_projects: нет совпадений", find_projects(r, "космос") == [])
+    check("find_projects: пустой запрос", find_projects(r, "") == [])
+
+    # ---------- матчинг исполнителей
+    check("find_assignees: по @username",
+          find_assignees(r, "@msidorova")[0]["name"] == "Мария Сидорова")
+    check("find_assignees: подстрока имени → несколько",
+          len(find_assignees(r, "мария")) == 2)
+    check("find_assignees: супервайзер не попадает в выдачу",
+          all(u["role"] != "supervisor" for u in find_assignees(r, "контролёр")))
+    check("find_assignees: PM доступен как исполнитель",
+          find_assignees(r, "абрамов")[0]["id"] == pm["id"])
+
+    # ---------- parse_task_request ----------
+    enable_llm()
+    payload = ('{"title": "Подготовить тестовый контур", "description": "", '
+               '"project": "FRAUD", "assignee": "@msidorova", '
+               '"deadline": "2026-12-04", "priority": "high"}')
+    parsed = FakeLLM(payload).parse_task_request(
+        "Марии подготовить тестовый контур антифрода к пятнице, срочно",
+        today=date(2026, 11, 30), projects=r.list_projects(),
+        users=r.list_users(), author_name="Андрей Абрамов")
+    check("parse_task_request: все поля",
+          parsed["title"] == "Подготовить тестовый контур"
+          and parsed["project"] == "FRAUD"
+          and parsed["assignee"] == "@msidorova"
+          and parsed["deadline"] == "2026-12-04"
+          and parsed["priority"] == "high", str(parsed))
+
+    payload_self = ('{"title": "Созвон с НБКИ", "description": "", '
+                    '"project": "MBANK", "assignee": "self", '
+                    '"deadline": "2026-12-01", "priority": "normal"}')
+    parsed_self = FakeLLM(payload_self).parse_task_request(
+        "себе: созвон с НБКИ завтра", today=date(2026, 11, 30),
+        projects=r.list_projects(), users=r.list_users(),
+        author_name="Андрей Абрамов")
+    check("parse_task_request: задача себе (assignee=self)",
+          parsed_self["assignee"] == "self")
+
+    fenced = ('```json\n{"title": "Т", "description": "", "project": null, '
+              '"assignee": null, "deadline": null, "priority": "low"}\n```')
+    parsed_f = FakeLLM(fenced).parse_task_request(
+        "что-то", today=date(2026, 11, 30), projects=r.list_projects(),
+        users=r.list_users(), author_name="A")
+    check("parse_task_request: JSON в markdown-обёртке",
+          parsed_f["priority"] == "low" and parsed_f["project"] is None)
+
+    bad_prio = ('{"title": "Т", "description": "", "project": "MBANK", '
+                '"assignee": "self", "deadline": "2026-12-01", '
+                '"priority": "urgent"}')
+    parsed_b = FakeLLM(bad_prio).parse_task_request(
+        "x", today=date(2026, 11, 30), projects=r.list_projects(),
+        users=r.list_users(), author_name="A")
+    check("parse_task_request: невалидный priority → normal",
+          parsed_b["priority"] == "normal")
+
+    garbage = FakeLLM("Извините, не понял").parse_task_request(
+        "x", today=date(2026, 11, 30), projects=r.list_projects(),
+        users=r.list_users(), author_name="A")
+    check("parse_task_request: мусор → None", garbage is None)
+
+    disable_llm()
+    check("parse_task_request: без LLM → None",
+          LLMModule().parse_task_request(
+              "x", today=date(2026, 11, 30), projects=[], users=[],
+              author_name="A") is None)
+
+    # ---------- parse_supervisor_intent ----------
+    enable_llm()
+    intent = FakeLLM('{"action": "report", "project": "MBANK"}') \
+        .parse_supervisor_intent("пришли отчёт по мобильному банку",
+                                 projects=r.list_projects())
+    check("intent: отчёт по проекту",
+          intent["action"] == "report" and intent["project"] == "MBANK",
+          str(intent))
+
+    intent2 = FakeLLM('{"action": "digest", "project": null}') \
+        .parse_supervisor_intent("что нового сегодня?", projects=r.list_projects())
+    check("intent: дайджест без проекта",
+          intent2["action"] == "digest" and intent2["project"] is None)
+
+    intent_bad = FakeLLM('{"action": "delete_everything"}') \
+        .parse_supervisor_intent("удали всё", projects=r.list_projects())
+    check("intent: неизвестное действие → unknown",
+          intent_bad["action"] == "unknown")
+
+    disable_llm()
+    check("intent: без LLM → None",
+          LLMModule().parse_supervisor_intent("отчёт", projects=[]) is None)
+
+    # ---------- миграция роли supervisor ----------
+    tmp = Path(tempfile.mkdtemp()) / "old.db"
+    conn = sqlite3.connect(tmp)
+    conn.row_factory = sqlite3.Row
+    conn.execute("""CREATE TABLE users (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        telegram_id INTEGER UNIQUE,
+        name TEXT NOT NULL, email TEXT,
+        role TEXT NOT NULL DEFAULT 'executor'
+             CHECK (role IN ('pm', 'executor', 'admin')),
+        created_at TEXT NOT NULL DEFAULT (datetime('now')))""")
+    conn.execute("INSERT INTO users (name, role) VALUES ('Старый ПМ', 'pm')")
+    conn.commit()
+    conn.close()
+
+    conn2 = connect(tmp)  # SCHEMA + миграции
+    r2 = Repository(conn2)
+    old = conn2.execute("SELECT * FROM users WHERE name='Старый ПМ'").fetchone()
+    check("миграция: старый пользователь сохранён", old is not None
+          and old["role"] == "pm")
+    sup = r2.create_user("Новый Супервайзер", None, None, role="supervisor")
+    check("миграция: роль supervisor создаётся", sup["role"] == "supervisor")
+    try:
+        conn2.execute("INSERT INTO users (name, role) VALUES ('X', 'boss')")
+        conn2.commit()
+        check("миграция: левая роль по-прежнему запрещена", False)
+    except sqlite3.IntegrityError:
+        check("миграция: левая роль по-прежнему запрещена", True)
+    conn2.close()
+
+    print()
+    if FAILED:
+        print(f"ПРОВАЛЕНО тестов: {FAILED}")
+        sys.exit(1)
+    print("Все NL-проверки пройдены ✔")
+
+
+if __name__ == "__main__":
+    main()

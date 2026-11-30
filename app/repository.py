@@ -15,6 +15,12 @@ STATUS_LABELS = {
     "cancelled": "Отменена",
 }
 PRIORITY_LABELS = {"low": "Низкий", "normal": "Обычный", "high": "Высокий"}
+ROLE_LABELS = {
+    "pm": "PM",
+    "executor": "Исполнитель",
+    "admin": "Администратор",
+    "supervisor": "Супервайзер",
+}
 
 
 class Repository:

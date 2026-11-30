@@ -15,7 +15,7 @@ CREATE TABLE IF NOT EXISTS users (
     name         TEXT NOT NULL,
     email        TEXT,
     role         TEXT NOT NULL DEFAULT 'executor'
-                 CHECK (role IN ('pm', 'executor', 'admin')),
+                 CHECK (role IN ('pm', 'executor', 'admin', 'supervisor')),
     invite_token TEXT,                              -- токен приглашения (deep link)
     created_at   TEXT NOT NULL DEFAULT (datetime('now'))
 );
@@ -106,6 +106,39 @@ def _migrate(conn: sqlite3.Connection) -> None:
         conn.execute("ALTER TABLE users ADD COLUMN username TEXT")
     if "invite_token" not in user_cols:
         conn.execute("ALTER TABLE users ADD COLUMN invite_token TEXT")
+    conn.commit()
+    _migrate_users_roles(conn)
+
+
+def _migrate_users_roles(conn: sqlite3.Connection) -> None:
+    """Добавление роли 'supervisor': SQLite не умеет менять CHECK,
+    поэтому таблица users пересоздаётся с сохранением данных."""
+    row = conn.execute(
+        "SELECT sql FROM sqlite_master WHERE type='table' AND name='users'"
+    ).fetchone()
+    if not row or "'supervisor'" in (row[0] or ""):
+        return
+    conn.execute("PRAGMA foreign_keys=OFF")
+    conn.execute("""
+        CREATE TABLE users_new (
+            id           INTEGER PRIMARY KEY AUTOINCREMENT,
+            telegram_id  INTEGER UNIQUE,
+            username     TEXT,
+            name         TEXT NOT NULL,
+            email        TEXT,
+            role         TEXT NOT NULL DEFAULT 'executor'
+                         CHECK (role IN ('pm', 'executor', 'admin', 'supervisor')),
+            invite_token TEXT,
+            created_at   TEXT NOT NULL DEFAULT (datetime('now'))
+        )""")
+    conn.execute(
+        """INSERT INTO users_new (id, telegram_id, username, name, email,
+                                  role, invite_token, created_at)
+           SELECT id, telegram_id, username, name, email,
+                  role, invite_token, created_at FROM users""")
+    conn.execute("DROP TABLE users")
+    conn.execute("ALTER TABLE users_new RENAME TO users")
+    conn.execute("PRAGMA foreign_keys=ON")
     conn.commit()
 
 

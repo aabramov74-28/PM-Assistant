@@ -31,6 +31,36 @@ SUMMARY_PROMPT = (
     "факты и числа, ничего не придумывай и не додумывай."
 )
 
+TASK_PARSE_PROMPT = (
+    "Ты — ассистент проектного офиса. PM ставит задачу свободным текстом. "
+    "Извлеки параметры и верни СТРОГО JSON без пояснений и markdown-обёрток:\n"
+    '{"title": "короткое название задачи" или null, '
+    '"description": "описание или пустая строка", '
+    '"project": "код или название проекта из списка" или null, '
+    '"assignee": "имя или @username исполнителя из списка, либо self если '
+    'PM ставит задачу себе (мне/себе/сам)" или null, '
+    '"deadline": "YYYY-MM-DD" или null, '
+    '"priority": "low|normal|high"}\n'
+    "Правила: используй только проекты и людей из приведённых списков; "
+    "даты вычисляй от сегодняшнего дня (он дан в контексте: «завтра» = "
+    "следующий день, «в пятницу» = ближайшая будущая пятница); "
+    "priority — high только если явно сказано «срочно/важно/высокий», "
+    "low если «несрочно/низкий», иначе normal. Никаких выдуманных фактов."
+)
+
+SUPERVISOR_INTENT_PROMPT = (
+    "Ты — ассистент проектного офиса. Внешний супервайзер пишет запрос "
+    "свободным текстом. Определи, что он хочет, и верни СТРОГО JSON без "
+    "пояснений и markdown-обёрток:\n"
+    '{"action": "digest|report|tasks|unknown", '
+    '"project": "код или название проекта из списка, если речь о конкретном '
+    'проекте, иначе null"}\n'
+    "digest — дайджест/сводка за день («что нового», «дайджест», "
+    "«как дела сегодня»); report — статус-отчёт/отчёт за неделю («отчёт», "
+    "«выгрузи отчёт»); tasks — список активных задач («какие задачи», "
+    "«что в работе»). Неясный запрос — unknown."
+)
+
 FALLBACK = {"status": "unclear", "progress": None, "comment": ""}
 VALID_STATUSES = ("in_progress", "on_review", "blocked", "done", "unclear")
 
@@ -127,6 +157,72 @@ class LLMModule:
         if result:
             self._log("summarized", context[:100] or "digest")
         return result
+
+    def parse_task_request(self, text: str, *, today, projects: list,
+                           users: list, author_name: str) -> dict | None:
+        """Свободный текст PM -> параметры задачи. None при деградации.
+
+        Возвращает dict с ключами title, description, project, assignee
+        (имя/@username либо 'self'), deadline (YYYY-MM-DD), priority.
+        Сопоставление с реальными записями БД делает вызывающий код
+        (services.find_projects / find_assignees).
+        """
+        if not self.enabled:
+            return None
+        projects_ctx = "; ".join(f"{p['code']} — {p['name']}" for p in projects) or "—"
+        users_ctx = "; ".join(
+            f"{u['name']}" + (f" (@{u['username']})" if u["username"] else "")
+            for u in users) or "—"
+        context = (
+            f"Сегодня: {today.isoformat()}.\n"
+            f"PM (автор задачи): {author_name}.\n"
+            f"Проекты: {projects_ctx}.\n"
+            f"Участники: {users_ctx}.\n\n"
+            f"Текст PM: {text}"
+        )
+        content = self._chat(TASK_PARSE_PROMPT, context)
+        if content is None:
+            return None
+        parsed = self._extract_json(content)
+        if not isinstance(parsed, dict):
+            self._log("bad_task_json", content[:200])
+            return None
+        priority = parsed.get("priority")
+        return {
+            "title": (str(parsed["title"]).strip()
+                      if parsed.get("title") else None),
+            "description": str(parsed.get("description") or ""),
+            "project": (str(parsed["project"]).strip()
+                        if parsed.get("project") else None),
+            "assignee": (str(parsed["assignee"]).strip()
+                         if parsed.get("assignee") else None),
+            "deadline": (str(parsed["deadline"]).strip()
+                         if parsed.get("deadline") else None),
+            "priority": priority if priority in ("low", "normal", "high") else "normal",
+        }
+
+    def parse_supervisor_intent(self, text: str, *, projects: list) -> dict | None:
+        """Запрос супервайзера -> {action, project}. None при деградации."""
+        if not self.enabled:
+            return None
+        projects_ctx = "; ".join(f"{p['code']} — {p['name']}" for p in projects) or "—"
+        content = self._chat(
+            SUPERVISOR_INTENT_PROMPT,
+            f"Проекты: {projects_ctx}.\n\nЗапрос: {text}")
+        if content is None:
+            return None
+        parsed = self._extract_json(content)
+        if not isinstance(parsed, dict):
+            self._log("bad_intent_json", content[:200])
+            return None
+        action = parsed.get("action")
+        if action not in ("digest", "report", "tasks", "unknown"):
+            action = "unknown"
+        return {
+            "action": action,
+            "project": (str(parsed["project"]).strip()
+                        if parsed.get("project") else None),
+        }
 
     def healthcheck(self) -> tuple[bool, str]:
         """Проверка живого подключения: для диагностики после заполнения .env."""

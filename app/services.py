@@ -34,6 +34,37 @@ def freq_matches(freq: str, day: date) -> bool:
     return day.weekday() in days
 
 
+# ---------------------------------------------------------------- NL-постановка задач
+
+def find_projects(repo: Repository, query: str) -> list:
+    """Проекты, подходящие под запрос: точный код, точное имя, подстрока."""
+    q = (query or "").strip().lower()
+    if not q:
+        return []
+    projects = repo.list_projects()
+    exact = [p for p in projects
+             if p["code"].lower() == q or p["name"].lower() == q]
+    if exact:
+        return exact
+    return [p for p in projects
+            if q in p["code"].lower() or q in p["name"].lower()]
+
+
+def find_assignees(repo: Repository, query: str) -> list:
+    """Исполнители по имени (подстрока) или @username (точно).
+    Супервайзеры задачами не управляют — в выдачу не попадают."""
+    q = (query or "").strip().lower().lstrip("@")
+    if not q:
+        return []
+    users = [u for u in repo.list_users()
+             if u["role"] in ("executor", "pm", "admin")]
+    exact = [u for u in users if (u["username"] or "").lower() == q]
+    if exact:
+        return exact
+    return [u for u in users if q in u["name"].lower()]
+
+
+
 def report_period(freq: str, today: date) -> tuple[date, date]:
     """Период отчёта по частоте: (начало, конец)."""
     days = FREQUENCY_PERIOD_DAYS.get(freq, 7)
