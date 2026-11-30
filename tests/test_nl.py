@@ -220,6 +220,15 @@ def main() -> None:
     check("pm_intent: левая роль участника → None (дефолт в боте)",
           pi6["member"]["role"] is None and pi6["member"]["username"] is None)
 
+    pi7 = FakeLLM('{"action": "members", "task": null, "member": null, '
+                  '"project": null}') \
+        .parse_pm_intent("покажи список исполнителей",
+                         today=date(2026, 11, 30),
+                         projects=r.list_projects(), users=r.list_users(),
+                         author_name="A")
+    check("pm_intent: members (список участников)",
+          pi7["action"] == "members")
+
     pi4 = FakeLLM("не json").parse_pm_intent(
         "x", today=date(2026, 11, 30), projects=[], users=[], author_name="A")
     check("pm_intent: мусор → None", pi4 is None)

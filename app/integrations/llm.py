@@ -65,8 +65,8 @@ PM_INTENT_PROMPT = (
     "Ты — ассистент проектного офиса. PM пишет свободным текстом. "
     "Определи намерение и верни СТРОГО JSON без пояснений и "
     "markdown-обёрток:\n"
-    '{"action": "create_task|add_member|digest|report|tasks|mytasks|'
-    'unknown", '
+    '{"action": "create_task|add_member|members|digest|report|tasks|'
+    'mytasks|unknown", '
     '"task": {"title": "название" или null, "description": "", '
     '"project": "код или название проекта из списка" или null, '
     '"assignee": "имя или @username из списка, либо self (мне/себе/сам)" '
@@ -80,9 +80,11 @@ PM_INTENT_PROMPT = (
     "create_task — постановка задачи («поставь задачу», «надо сделать X "
     "к пятнице», «Марии подготовить отчёт»); add_member — регистрация "
     "участника («зарегистрируй», «добавь исполнителя», «новый человек "
-    "в команде»); digest — дайджест/сводка дня; report — статус-отчёт; "
-    "tasks — активные задачи (все или проекта); mytasks — задачи самого "
-    "PM. Неясный запрос — unknown.\n"
+    "в команде»); members — список участников/команды («покажи "
+    "исполнителей», «кто в команде», «список участников»); digest — "
+    "дайджест/сводка дня; report — статус-отчёт; tasks — активные задачи "
+    "(все или проекта); mytasks — задачи самого PM. "
+    "Неясный запрос — unknown.\n"
     "Правила: только проекты и люди из приведённых списков; даты — от "
     "сегодняшнего дня в контексте; priority — high при «срочно/важно», "
     "low при «несрочно», иначе normal; task заполняй только для "
@@ -264,8 +266,8 @@ class LLMModule:
             self._log("bad_pm_intent_json", content[:200])
             return None
         action = parsed.get("action")
-        if action not in ("create_task", "add_member", "digest", "report",
-                          "tasks", "mytasks", "unknown"):
+        if action not in ("create_task", "add_member", "members", "digest",
+                          "report", "tasks", "mytasks", "unknown"):
             action = "unknown"
         task = parsed.get("task")
         member = parsed.get("member")

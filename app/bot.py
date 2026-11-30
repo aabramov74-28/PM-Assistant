@@ -601,6 +601,36 @@ def format_task_list(tasks, r: Repository) -> str:
     return "\n\n".join(task_line(t, r, date.today()) for t in tasks)
 
 
+def format_member_list(users) -> str:
+    """Список участников со статусом активации (кто перешёл по ссылке)."""
+    if not users:
+        return "Участников нет. Добавьте: /addmember или /addteam"
+    lines = []
+    for u in users:
+        uname = f"@{u['username']}" if u["username"] else "—"
+        email = u["email"] or "—"
+        if u["telegram_id"]:
+            status = "✅ активен"
+        else:
+            status = "⏳ ждёт активации по ссылке"
+        lines.append(f"· {u['name']} — {ROLE_LABELS.get(u['role'], u['role'])}\n"
+                     f"  {uname} · {email} · {status}")
+    active = sum(1 for u in users if u["telegram_id"])
+    return (f"👥 Участники: {len(users)} "
+            f"(активировано {active}, ждут {len(users) - active})\n\n"
+            + "\n".join(lines))
+
+
+async def team_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    """PM: список участников со статусом активации."""
+    user = current_user(update, context)
+    if not is_pm(user, update.effective_user.id):
+        await update.message.reply_text("Список участников доступен PM.")
+        return
+    await update.message.reply_text(
+        format_member_list(repo(context).list_users()))
+
+
 async def mytasks(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     user = current_user(update, context)
     if not user:
@@ -1063,6 +1093,9 @@ async def free_text(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
                 f"({ROLE_LABELS[new_user['role']]}).\n\n"
                 f"Отправьте ему ссылку-приглашение — аккаунт привяжется "
                 f"автоматически:\n{link}")
+        elif action == "members":
+            await update.message.reply_text(
+                format_member_list(r.list_users()))
         elif action == "digest":
             await update.message.reply_text(
                 build_daily_digest(r, date.today(), llm=llm))
@@ -1096,6 +1129,7 @@ async def free_text(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
                 "срочно» или «себе: созвон завтра»\n"
                 "· зарегистрировать участника — «добавь исполнителя "
                 "Иван Петров, @ipetrov»\n"
+                "· показать команду — «список исполнителей»\n"
                 "· показать дайджест — «что нового сегодня?»\n"
                 "· прислать отчёт — «отчёт по MBANK»\n"
                 "· список задач — «что в работе?»\n"
@@ -1123,6 +1157,7 @@ async def help_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
         "/newproject CODE Название — создать проект\n"
         "/addmember — добавить участника (ссылка-приглашение)\n"
         "/addteam — добавить команду списком\n"
+        "/team — участники и статус активации\n"
         "/newtask — мастер постановки задачи (можно себе — кнопка «👤 Себе»)\n"
         "/task <текст> — задача свободным языком (разбирает LLM)\n"
         "/tasks — активные задачи портфеля\n"
@@ -1208,6 +1243,7 @@ def register_handlers(app: Application) -> None:
     app.add_handler(task_nl_conv)
     app.add_handler(CommandHandler("newproject", newproject))
     app.add_handler(CommandHandler("mytasks", mytasks))
+    app.add_handler(CommandHandler("team", team_cmd))
     app.add_handler(CommandHandler("tasks", tasks_cmd))
     app.add_handler(CommandHandler("settings", settings_cmd))
     app.add_handler(CallbackQueryHandler(settings_project_cb, pattern=r"^setp:"))
