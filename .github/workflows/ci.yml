@@ -49,6 +49,15 @@ jobs:
             ghcr.io/aabramov74-28/pm-assistant:latest
             ghcr.io/aabramov74-28/pm-assistant:${{ github.sha }}
 
+      - name: Копирование docker-compose.yml на сервер
+        uses: appleboy/scp-action@v1
+        with:
+          host: ${{ secrets.DEPLOY_HOST }}
+          username: ${{ secrets.DEPLOY_USER }}
+          key: ${{ secrets.DEPLOY_SSH_KEY }}
+          source: "docker-compose.yml"
+          target: "/opt/pm-assistant/"
+
       - name: Деплой на сервер
         uses: appleboy/ssh-action@v1
         with:
