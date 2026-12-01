@@ -85,6 +85,23 @@ def main() -> None:
         last = repo.last_update(t_today["id"])
         check("Комментарий сохранён", last["comment"] == "в работе, 50%")
 
+        # --- заметка без смены статуса ---
+        before = repo.get_task(t_today["id"])["updated_at"]
+        import time as _time; _time.sleep(1.1)  # updated_at — с секундной точностью
+        repo.add_comment(t_today["id"], pm["id"],
+                         "система развёрнута на стенде")
+        note = repo.last_update(t_today["id"])
+        check("Заметка: текст сохранён, статус не менялся",
+              note["comment"] == "система развёрнута на стенде"
+              and note["status"] is None
+              and repo.get_task(t_today["id"])["status"] == "in_progress")
+        check("Заметка: updated_at обновлён (задача «свежая»)",
+              repo.get_task(t_today["id"])["updated_at"] > before)
+        audited = repo.conn.execute(
+            "SELECT COUNT(*) c FROM audit_log WHERE action='task_commented'"
+        ).fetchone()["c"]
+        check("Заметка: аудит task_commented", audited == 1)
+
         # --- перенос срока ---
         repo.set_deadline(t_overdue["id"], TODAY + timedelta(days=5), pm["id"])
         task = repo.get_task(t_overdue["id"])

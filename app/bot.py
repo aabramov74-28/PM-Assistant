@@ -1442,6 +1442,33 @@ async def free_text(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
                 await update.message.reply_text(
                     f"✅ Проект {found[0]['code']} «{found[0]['name']}» "
                     f"восстановлен из архива.")
+        elif action == "comment_task":
+            ct = intent["comment_task"] or {}
+            code = ct.get("task_code")
+            if not code:
+                m_code = re.search(r"TASK-\d{3,}", text, re.IGNORECASE)
+                code = m_code.group(0).upper() if m_code else None
+            task = r.get_task_by_code(code) if code else None
+            if not task:
+                await update.message.reply_text(
+                    "По какой задаче заметка? Укажите код, например: "
+                    "«заметка по TASK-001: доступы получены»")
+                return
+            # Текст заметки — дословно из исходного сообщения после кода задачи
+            comment = ""
+            m_code = re.search(r"TASK-\d{3,}", text, re.IGNORECASE)
+            if m_code:
+                comment = re.sub(r"^[\s\-–—:,.]+", "",
+                                 text[m_code.end():]).strip()
+            if not comment:
+                await update.message.reply_text(
+                    f"Какой текст заметки для {task['code']}? "
+                    f"Например: «заметка по {task['code']}: доступы получены»")
+                return
+            r.add_comment(task["id"], user["id"], comment)
+            await update.message.reply_text(
+                f"📝 Заметка добавлена к {task['code']} «{task['title']}»:\n"
+                f"«{comment}»")
         elif action == "new_project":
             pn = intent["project_new"] or {}
             name, code = pn.get("name"), pn.get("code")
@@ -1530,6 +1557,7 @@ async def free_text(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
                 "· список задач — «что в работе?»\n"
                 "· список проектов — «какие проекты?»\n"
                 "· перенести срок — «перенеси TASK-001 на пятницу»\n"
+                "· заметка по задаче — «заметка по TASK-001: доступы получены»\n"
                 "Команды: /help")
         return
 

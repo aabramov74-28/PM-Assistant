@@ -284,6 +284,20 @@ class Repository:
         self.audit("status_changed", user_id,
                    f"{task['code']} -> {status}" + (f" ({comment})" if comment else ""))
 
+    def add_comment(self, task_id: int, user_id: int | None,
+                    comment: str, channel: str = "telegram") -> None:
+        """Заметка к задаче без смены статуса (история + «свежесть» задачи)."""
+        self.conn.execute(
+            """INSERT INTO status_updates (task_id, user_id, status, comment, channel)
+               VALUES (?,?,NULL,?,?)""",
+            (task_id, user_id, comment, channel))
+        self.conn.execute(
+            "UPDATE tasks SET updated_at=datetime('now') WHERE id=?", (task_id,))
+        self.conn.commit()
+        task = self.get_task(task_id)
+        self.audit("task_commented", user_id,
+                   f"{task['code']}: {comment[:120]}")
+
     def set_deadline(self, task_id: int, deadline: date, user_id: int | None) -> None:
         task = self.get_task(task_id)
         self.conn.execute(

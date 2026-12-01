@@ -279,6 +279,18 @@ def main() -> None:
           and pi11["reschedule"]["task_code"] == "TASK-003"
           and pi11["reschedule"]["deadline"] == "2026-12-04", str(pi11))
 
+    pi12 = FakeLLM('{"action": "comment_task", "comment_task": '
+                   '{"task_code": "task-004"}, "task": null, "member": null, '
+                   '"project_new": null, "settings": null, "reschedule": null, '
+                   '"project": null}') \
+        .parse_pm_intent("добавь заметку по задаче TASK-004 - система развёрнута",
+                         today=date(2026, 12, 1),
+                         projects=r.list_projects(), users=r.list_users(),
+                         author_name="A")
+    check("pm_intent: comment_task с кодом",
+          pi12["action"] == "comment_task"
+          and pi12["comment_task"]["task_code"] == "TASK-004", str(pi12))
+
     # ---------- parse_executor_intent ----------
     pi_e = FakeLLM('{"action": "extend", "task_code": "task-003", '
                    '"deadline": "2026-12-04", "reason": "жду доступы"}') \

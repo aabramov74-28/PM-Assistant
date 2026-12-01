@@ -69,7 +69,7 @@ PM_INTENT_PROMPT = (
     "markdown-обёрток:\n"
     '{"action": "create_task|add_member|remove_member|members|new_project|settings|'
     'digest|report|tasks|mytasks|projects|reschedule|archive_project|'
-    'delete_project|restore_project|unknown", '
+    'delete_project|restore_project|comment_task|unknown", '
     '"task": {"title": "название" или null, "description": "", '
     '"project": "код или название проекта из списка" или null, '
     '"assignee": "имя или @username из списка, либо self (мне/себе/сам)" '
@@ -86,6 +86,7 @@ PM_INTENT_PROMPT = (
     '"frequency": "daily|twice_weekly|weekly" или null} или null, '
     '"reschedule": {"task_code": "TASK-NNN из текста" или null, '
     '"deadline": "YYYY-MM-DD" или null} или null, '
+    '"comment_task": {"task_code": "TASK-NNN из текста" или null} или null, '
     '"project": "проект из списка для report|tasks|archive_project|'
     'delete_project|restore_project, иначе null"}\n'
     "create_task — постановка задачи («поставь задачу», «надо сделать X "
@@ -111,7 +112,9 @@ PM_INTENT_PROMPT = (
     "«проект завершён, убери в архив»); delete_project — удалить проект "
     "с задачами («удали проект X», «проект создан по ошибке»); "
     "restore_project — вернуть проект из архива («восстанови проект X», "
-    "«верни из архива»). "
+    "«верни из архива»); comment_task — заметка/комментарий к существующей "
+    "задаче без смены статуса («добавь заметку по задаче TASK-004», "
+    "«отметь в TASK-001», «запиши по TASK-002», «комментарий к TASK-003»). "
     "Неясный запрос — unknown.\n"
     "Правила: только проекты и люди из приведённых списков; даты — от "
     "сегодняшнего дня в контексте; priority — high при «срочно/важно», "
@@ -316,7 +319,7 @@ class LLMModule:
                           "members", "new_project", "settings", "digest",
                           "report", "tasks", "mytasks", "projects",
                           "reschedule", "archive_project", "delete_project",
-                          "restore_project", "unknown"):
+                          "restore_project", "comment_task", "unknown"):
             action = "unknown"
         task = parsed.get("task")
         member = parsed.get("member")
@@ -367,6 +370,14 @@ class LLMModule:
             }
         else:
             reschedule = None
+        comment_task = parsed.get("comment_task")
+        if isinstance(comment_task, dict):
+            comment_task = {
+                "task_code": (str(comment_task["task_code"]).strip().upper()
+                              if comment_task.get("task_code") else None),
+            }
+        else:
+            comment_task = None
         return {
             "action": action,
             "task": self._norm_task_fields(task)
@@ -375,6 +386,7 @@ class LLMModule:
             "project_new": project_new,
             "settings": settings,
             "reschedule": reschedule,
+            "comment_task": comment_task,
             "project": (str(parsed["project"]).strip()
                         if parsed.get("project") else None),
         }
