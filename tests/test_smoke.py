@@ -108,14 +108,30 @@ def main() -> None:
         check("Перенос срока",
               task["deadline"] == (TODAY + timedelta(days=5)).isoformat()
               and task["extension_pending"] == 0)
+        # вернуть дедлайн обратно: задача должна остаться просроченной для дайджеста
+        repo.set_deadline(t_overdue["id"], TODAY - timedelta(days=3), pm["id"])
 
-        # --- дайджест ---
+        # --- дайджест: структура по проектам ---
         digest = build_daily_digest(repo, TODAY)
-        check("Дайджест: разделы",
-              all(s in digest for s in ("Выполнено", "Просрочено",
-                                        "Дедлайны ближайших 3 дней",
-                                        "Зависшие", "Эскалации")))
-        check("Дайджест: зависшая задача попала", "TASK-004" in digest)
+        check("Дайджест: шапка с датой и днём недели",
+              digest.startswith("📋 Дайджест за "))
+        check("Дайджест: задачи под проектом",
+              "▶ FTX — Финтех-платформа" in digest
+              and "В работе: 4" in digest)
+        check("Дайджест: статус и исполнитель у задачи",
+              "🔨 В работе · 👤 Мария Сидорова" in digest)
+        check("Дайджест: последний апдейт у задачи",
+              "💬" in digest and "система развёрнута на стенде" in digest)
+        check("Дайджест: просрочка с числом дней",
+              "⚠️ просрочка 3 дн." in digest)
+        check("Дайджест: дедлайн сегодня помечен",
+              "🔥 сегодня" in digest)
+        check("Дайджест: зависшая помечена 💤 и видна",
+              "💤" in digest and "TASK-004" in digest)
+        check("Дайджест: сводка портфеля",
+              "Выполнено за сутки" in digest and "новых задач" in digest)
+        check("Дайджест: эскалации кодами",
+              "🚨 Требуют внимания (просрочка 3+ дн.): TASK-002" in digest)
 
         # --- отчёт docx ---
         repo.set_status(t_today["id"], "done", pm["id"])

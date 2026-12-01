@@ -256,45 +256,107 @@ def stale_tasks(repo: Repository, now: datetime) -> list:
 
 # ---------------------------------------------------------------- дайджест
 
+_STATUS_ICONS = {"new": "🆕", "in_progress": "🔨", "on_review": "🔍",
+                 "blocked": "⛔", "done": "✅", "cancelled": "❌"}
+
+
+def _task_update_line(repo: Repository, task, now: datetime) -> str:
+    """Последний апдейт по задаче: кто, когда, что (для дайджеста)."""
+    last = repo.last_update(task["id"])
+    if not last:
+        return "обновлений нет"
+    try:
+        when = datetime.fromisoformat(last["created_at"])
+        when_s = when.strftime("%d.%m %H:%M")
+    except (TypeError, ValueError):
+        when_s = ""
+    who = last["user_name"] or "система"
+    what = last["comment"] or STATUS_LABELS.get(last["status"], "—")
+    if len(what) > 100:
+        what = what[:97] + "…"
+    return f"{when_s} · {who}: {what}"
+
+
 def build_daily_digest(repo: Repository, today: date, llm=None) -> str:
-    """FR-16: ежедневный дайджест для PM. LLM (если подключён) пишет резюме дня
-    по фактам дайджеста; факты всегда только из БД (FR-19)."""
+    """FR-16: ежедневный дайджест для PM. Задачи сгруппированы по проектам,
+    у каждой — статус, исполнитель, дедлайн и последний апдейт.
+    LLM (если подключён) пишет резюме дня по фактам; факты всегда только
+    из БД (FR-19)."""
     now = datetime.now()
     yesterday = now - timedelta(days=1)
+    stale_before = (now - timedelta(days=STALE_DAYS)).strftime(
+        "%Y-%m-%d %H:%M:%S")
     lines: list[str] = [
-        f"📋 Дайджест за {today.day:02d}.{today.month:02d}.{today.year} ({WEEKDAYS_RU[today.weekday()]})",
+        f"📋 Дайджест за {today.day:02d}.{today.month:02d}.{today.year} "
+        f"({WEEKDAYS_RU[today.weekday()]})",
         "",
     ]
 
-    done = repo.tasks_completed_since(yesterday)
-    lines.append(f"✅ Выполнено за сутки: {len(done)}")
-    for t in done:
-        lines.append(f"  · {t['code']} — {t['title']}")
+    done24 = repo.tasks_completed_since(yesterday)
+    created24 = repo.tasks_created_since(yesterday)
+    escalations: list = []
+    shown_projects = 0
 
-    overdue = repo.tasks_overdue(today)
-    lines.append(f"\n⚠️ Просрочено: {len(overdue)}")
-    for t in overdue:
-        lines.append(f"  · {task_line(t, repo, today)}")
+    for project in repo.list_projects():
+        active = repo.list_tasks(project_id=project["id"],
+                                 statuses=ACTIVE_STATUSES)
+        p_done = [t for t in done24 if t["project_id"] == project["id"]]
+        p_new = [t for t in created24 if t["project_id"] == project["id"]]
+        if not active and not p_done and not p_new:
+            continue
+        shown_projects += 1
 
-    upcoming = []
-    for d in range(0, 4):
-        upcoming.extend(repo.tasks_due_in(d, today))
-    lines.append(f"\n🔥 Дедлайны ближайших 3 дней: {len(upcoming)}")
-    for t in upcoming:
-        lines.append(f"  · {task_line(t, repo, today)}")
+        overdue = [t for t in active
+                   if date.fromisoformat(t["deadline"]) < today]
+        soon = [t for t in active
+                if today <= date.fromisoformat(t["deadline"])
+                <= today + timedelta(days=3)]
+        stale = [t for t in active if t["updated_at"] < stale_before]
+        lines.append(f"▶ {project['code']} — {project['name']}")
+        lines.append(
+            f"В работе: {len(active)}"
+            + (f" · ⚠️ просрочено: {len(overdue)}" if overdue else "")
+            + (f" · 🔥 дедлайн ≤3 дн.: {len(soon)}" if soon else "")
+            + (f" · 💤 зависших: {len(stale)}" if stale else ""))
 
-    stale = stale_tasks(repo, now)
-    lines.append(f"\n💤 Зависшие (без обновлений {STALE_DAYS}+ дн.): {len(stale)}")
-    for t in stale:
-        lines.append(f"  · {task_line(t, repo, today)}")
+        def sort_key(t):
+            d = date.fromisoformat(t["deadline"])
+            return (d >= today, d, t["id"])  # просроченные первыми
 
-    escalations = [t for t in overdue if overdue_days(t, today) >= 3]
-    lines.append(f"\n🚨 Эскалации (просрочка 3+ дн.): {len(escalations)}")
-    for t in escalations:
-        lines.append(f"  · {t['code']} — {t['title']}")
+        for t in sorted(active, key=sort_key):
+            d = date.fromisoformat(t["deadline"])
+            assignee = repo.get_user(t["assignee_id"])
+            flags = ""
+            if d < today:
+                od = (today - d).days
+                flags = f" · ⚠️ просрочка {od} дн."
+                if od >= 3:
+                    escalations.append(t)
+            elif d <= today + timedelta(days=3):
+                flags = f" · 🔥 {'сегодня' if d == today else 'до ' + fmt_date(t['deadline'])}"
+            if t["updated_at"] < stale_before:
+                flags += " · 💤"
+            status = STATUS_LABELS[t["status"]]
+            lines.append(f"· {t['code']} — {t['title']}")
+            lines.append(
+                f"  {_STATUS_ICONS[t['status']]} {status} · "
+                f"👤 {assignee['name'] if assignee else '—'} · "
+                f"дедлайн {fmt_date(t['deadline'])}{flags}")
+            lines.append(f"  💬 {_task_update_line(repo, t, now)}")
+        for t in p_done:
+            lines.append(f"  ✅ выполнена: {t['code']} — {t['title']}")
+        lines.append("")
 
-    new_tasks = repo.tasks_created_since(yesterday)
-    lines.append(f"\n🆕 Новых задач за сутки: {len(new_tasks)}")
+    if not shown_projects:
+        lines.append("Активных проектов и задач нет.")
+        lines.append("")
+
+    # Итоговая сводка по портфелю
+    lines.append(f"✅ Выполнено за сутки: {len(done24)}"
+                 f" · 🆕 новых задач: {len(created24)}")
+    if escalations:
+        codes = ", ".join(t["code"] for t in escalations)
+        lines.append(f"🚨 Требуют внимания (просрочка 3+ дн.): {codes}")
 
     digest = "\n".join(lines)
     if llm is not None:
