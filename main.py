@@ -31,7 +31,14 @@ def main() -> None:
     from app.bot import register_handlers
     from app.scheduler import setup_jobs
 
-    app = Application.builder().token(Settings.TELEGRAM_BOT_TOKEN).build()
+    builder = Application.builder().token(Settings.TELEGRAM_BOT_TOKEN)
+    if Settings.TELEGRAM_BASE_URL:
+        # Бот ходит через прокси-endpoint (серверы, где api.telegram.org
+        # недоступен). Формат Bot API: <base>/bot<token>/<method>.
+        base = Settings.TELEGRAM_BASE_URL.rstrip("/")
+        builder = builder.base_url(f"{base}/bot").base_file_url(f"{base}/file/bot")
+        log.info("Telegram endpoint: %s", base)
+    app = builder.build()
     app.bot_data["repo"] = repo
     register_handlers(app)
     setup_jobs(app)

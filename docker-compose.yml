@@ -3,6 +3,7 @@
 services:
   app:
     image: ghcr.io/aabramov74-28/pm-assistant:latest
+    build: .   # первый деплой до CI: docker compose build (код рядом)
     container_name: pm-assistant-app
     restart: unless-stopped
     env_file: .env

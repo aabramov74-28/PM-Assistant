@@ -34,6 +34,8 @@ class Settings:
 
     # Telegram
     TELEGRAM_BOT_TOKEN: str = _get("TELEGRAM_BOT_TOKEN")
+    # Кастомный endpoint Bot API (прокси), например https://tg-proxy.example.com
+    TELEGRAM_BASE_URL: str = _get("TELEGRAM_BASE_URL")
     ADMIN_TG_IDS: frozenset[int] = frozenset(
         int(x) for x in _get("ADMIN_TG_IDS").split(",") if x.strip().isdigit()
     )
