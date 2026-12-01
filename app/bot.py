@@ -756,7 +756,100 @@ async def projects_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE) -> No
     if not can_read_reports(user, update.effective_user.id):
         await update.message.reply_text("Команда доступна PM и супервайзеру.")
         return
-    await update.message.reply_text(format_project_list(repo(context)))
+    r = repo(context)
+    markup = None
+    if is_pm(user, update.effective_user.id):
+        rows = [[InlineKeyboardButton(f"📦 {p['code']}",
+                                      callback_data=f"proj_arch:{p['id']}"),
+                 InlineKeyboardButton(f"🗑 {p['code']}",
+                                      callback_data=f"proj_del:{p['id']}")]
+                for p in r.list_projects()]
+        if rows:
+            markup = InlineKeyboardMarkup(rows)
+    await update.message.reply_text(format_project_list(r), reply_markup=markup)
+
+
+def _archive_confirm(project) -> tuple[str, InlineKeyboardMarkup]:
+    text = (f"📦 Архивировать проект {project['code']} «{project['name']}»?\n"
+            f"Задачи и история сохранятся; проект скроется из списков, "
+            f"напоминаний и отчётов.\n"
+            f"Вернуть можно в любой момент: «восстанови проект "
+            f"{project['code']}»")
+    kb = [[InlineKeyboardButton("✅ Архивировать",
+                                callback_data=f"proj_arch_yes:{project['id']}"),
+           InlineKeyboardButton("❌ Отмена", callback_data="proj_no")]]
+    return text, InlineKeyboardMarkup(kb)
+
+
+def _delete_confirm(r: Repository, project) -> tuple[str, InlineKeyboardMarkup]:
+    tasks = r.list_tasks(project_id=project["id"], include_archived=True)
+    n_active = sum(1 for t in tasks if t["status"] in ACTIVE_STATUSES)
+    text = (f"🗑 Удалить проект {project['code']} «{project['name']}»?\n"
+            f"Безвозвратно удалятся: задач — {len(tasks)} "
+            f"(активных {n_active}), история статусов и напоминаний.\n"
+            f"Если проект завершён или нужен для истории — лучше в архив.")
+    kb = [[InlineKeyboardButton("✅ Удалить навсегда",
+                                callback_data=f"proj_del_yes:{project['id']}")],
+          [InlineKeyboardButton("📦 Лучше в архив",
+                                callback_data=f"proj_arch:{project['id']}"),
+           InlineKeyboardButton("❌ Отмена", callback_data="proj_no")]]
+    return text, InlineKeyboardMarkup(kb)
+
+
+async def project_admin(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    """Архивация/удаление проектов: proj_arch / proj_del — подтверждение,
+    proj_arch_yes / proj_del_yes — выполнение, proj_no — отмена."""
+    query = update.callback_query
+    await query.answer()
+    user = current_user(update, context)
+    if not is_pm(user, update.effective_user.id):
+        await query.edit_message_text("Управлять проектами может только PM.")
+        return
+    r = repo(context)
+    parts = query.data.split(":")
+    action = parts[0]
+
+    if action == "proj_no":
+        await query.edit_message_text("Отменено — проект не изменён.")
+        return
+
+    project = r.get_project(int(parts[1]))
+    if not project:
+        await query.edit_message_text("Проект не найден (уже удалён?).")
+        return
+
+    if action == "proj_arch":
+        text, markup = _archive_confirm(project)
+        await query.edit_message_text(text, reply_markup=markup)
+        return
+    if action == "proj_del":
+        text, markup = _delete_confirm(r, project)
+        await query.edit_message_text(text, reply_markup=markup)
+        return
+
+    if action == "proj_arch_yes":
+        r.archive_project(project["id"], user["id"] if user else None)
+        await query.edit_message_text(
+            f"📦 Проект {project['code']} «{project['name']}» в архиве.\n"
+            f"Восстановить: «восстанови проект {project['code']}»")
+        return
+
+    # proj_del_yes — каскадное удаление
+    tasks = r.list_tasks(project_id=project["id"], include_archived=True)
+    calendar = CalendarSync(r)
+    for t in tasks:  # снять события календаря, если синк настроен
+        if t["calendar_event_id"]:
+            try:
+                calendar.delete_task_event(t, project)
+            except Exception:
+                pass
+    result = r.delete_project(project["id"], user["id"] if user else None)
+    if result:
+        await query.edit_message_text(
+            f"🗑 Проект {result['code']} «{result['name']}» удалён "
+            f"(задач: {result['tasks']}). Действие записано в журнал.")
+    else:
+        await query.edit_message_text("Не удалось удалить проект.")
 
 
 # ---------------------------------------------------------------- статусы
@@ -1308,6 +1401,47 @@ async def free_text(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
                     f"или «… на 10.12.2026»")
                 return
             await _pm_reschedule(update, context, user, task, new_deadline)
+        elif action in ("archive_project", "delete_project"):
+            q = intent["project"]
+            found = find_projects(r, q) if q else []
+            if not found:
+                await update.message.reply_text(
+                    "Какой проект? Список с кнопками архива/удаления: "
+                    "/projects")
+                return
+            if len(found) > 1:
+                listing = "\n".join(f"· {p['code']} — {p['name']}"
+                                    for p in found)
+                await update.message.reply_text(
+                    f"Подходит несколько проектов, уточните:\n{listing}")
+                return
+            if action == "archive_project":
+                text, markup = _archive_confirm(found[0])
+            else:
+                text, markup = _delete_confirm(r, found[0])
+            await update.message.reply_text(text, reply_markup=markup)
+        elif action == "restore_project":
+            q = (intent["project"] or "").lower()
+            archived = r.list_archived_projects()
+            found = [p for p in archived
+                     if q and (q in p["code"].lower() or q in p["name"].lower())]
+            if not archived:
+                await update.message.reply_text("Архив проектов пуст.")
+            elif not found:
+                listing = "\n".join(f"· {p['code']} — {p['name']}"
+                                    for p in archived)
+                await update.message.reply_text(
+                    f"Не нашёл такой проект в архиве. В архиве:\n{listing}")
+            elif len(found) > 1:
+                listing = "\n".join(f"· {p['code']} — {p['name']}"
+                                    for p in found)
+                await update.message.reply_text(
+                    f"Подходит несколько проектов, уточните:\n{listing}")
+            else:
+                r.unarchive_project(found[0]["id"], user["id"])
+                await update.message.reply_text(
+                    f"✅ Проект {found[0]['code']} «{found[0]['name']}» "
+                    f"восстановлен из архива.")
         elif action == "new_project":
             pn = intent["project_new"] or {}
             name, code = pn.get("name"), pn.get("code")
@@ -1461,7 +1595,7 @@ async def help_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
         "/newtask — мастер постановки задачи (можно себе — кнопка «👤 Себе»)\n"
         "/task <текст> — задача свободным языком (разбирает LLM)\n"
         "/tasks — активные задачи портфеля\n"
-        "/projects — активные проекты\n"
+        "/projects — активные проекты (📦 архив / 🗑 удаление)\n"
         "/settings — частота проверок и отчётов по проектам\n"
         "/digest — дайджест немедленно\n"
         "/report [CODE] — статус-отчёт .docx за неделю\n"
@@ -1559,6 +1693,7 @@ def register_handlers(app: Application) -> None:
     app.add_handler(CallbackQueryHandler(extend_decision, pattern=r"^ext:"))
     app.add_handler(CallbackQueryHandler(quick_status, pattern=r"^qs:"))
     app.add_handler(CallbackQueryHandler(member_del, pattern=r"^del_member"))
+    app.add_handler(CallbackQueryHandler(project_admin, pattern=r"^proj_"))
     # Подтверждение задачи из свободного текста (вне диалога /task)
     app.add_handler(CallbackQueryHandler(nl_confirm, pattern=r"^nl_confirm:"))
     # Свободный текст вне диалогов — последним (NL-маршрутизация по ролям)

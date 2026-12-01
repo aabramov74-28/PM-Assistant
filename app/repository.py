@@ -148,8 +148,57 @@ class Repository:
         return self.conn.execute(
             "SELECT * FROM projects WHERE id=?", (project_id,)).fetchone()
 
-    def list_projects(self) -> list[sqlite3.Row]:
-        return self.conn.execute("SELECT * FROM projects ORDER BY code").fetchall()
+    def list_projects(self, include_archived: bool = False) -> list[sqlite3.Row]:
+        if include_archived:
+            return self.conn.execute(
+                "SELECT * FROM projects ORDER BY code").fetchall()
+        return self.conn.execute(
+            "SELECT * FROM projects WHERE archived_at IS NULL "
+            "ORDER BY code").fetchall()
+
+    def list_archived_projects(self) -> list[sqlite3.Row]:
+        return self.conn.execute(
+            "SELECT * FROM projects WHERE archived_at IS NOT NULL "
+            "ORDER BY archived_at DESC").fetchall()
+
+    def archive_project(self, project_id: int, user_id: int | None) -> None:
+        """Архивация: проект скрывается из списков, напоминаний и отчётов,
+        но все данные сохраняются (обратимо через unarchive_project)."""
+        self.conn.execute(
+            "UPDATE projects SET archived_at=datetime('now') WHERE id=?",
+            (project_id,))
+        self.conn.commit()
+        project = self.get_project(project_id)
+        self.audit("project_archived", user_id, f"{project['code']}")
+
+    def unarchive_project(self, project_id: int, user_id: int | None) -> None:
+        self.conn.execute(
+            "UPDATE projects SET archived_at=NULL WHERE id=?", (project_id,))
+        self.conn.commit()
+        project = self.get_project(project_id)
+        self.audit("project_restored", user_id, f"{project['code']}")
+
+    def delete_project(self, project_id: int,
+                       user_id: int | None = None) -> dict | None:
+        """Каскадное удаление проекта со всеми задачами и историей.
+        Возвращает {"code":…, "tasks": N} либо None, если проекта нет."""
+        project = self.get_project(project_id)
+        if not project:
+            return None
+        tasks = self.list_tasks(project_id=project_id, include_archived=True)
+        self.conn.execute(
+            """DELETE FROM status_updates WHERE task_id IN
+               (SELECT id FROM tasks WHERE project_id=?)""", (project_id,))
+        self.conn.execute(
+            """DELETE FROM reminders_log WHERE task_id IN
+               (SELECT id FROM tasks WHERE project_id=?)""", (project_id,))
+        self.conn.execute("DELETE FROM tasks WHERE project_id=?", (project_id,))
+        self.conn.execute("DELETE FROM projects WHERE id=?", (project_id,))
+        self.conn.commit()
+        self.audit("project_deleted", user_id,
+                   f"{project['code']} «{project['name']}», задач: {len(tasks)}")
+        return {"code": project["code"], "name": project["name"],
+                "tasks": len(tasks), "tasks_rows": tasks}
 
     def set_project_frequency(self, project_id: int, *, check: str | None = None,
                               report: str | None = None) -> None:
@@ -200,9 +249,14 @@ class Repository:
 
     def list_tasks(self, *, assignee_id: int | None = None,
                    project_id: int | None = None,
-                   statuses: tuple[str, ...] | None = None) -> list[sqlite3.Row]:
+                   statuses: tuple[str, ...] | None = None,
+                   include_archived: bool = False) -> list[sqlite3.Row]:
         sql = "SELECT * FROM tasks WHERE 1=1"
         params: list = []
+        if not include_archived:
+            # задачи архивных проектов скрыты везде: списки, напоминания, отчёты
+            sql += (" AND project_id IN (SELECT id FROM projects"
+                    " WHERE archived_at IS NULL)")
         if assignee_id is not None:
             sql += " AND assignee_id=?"
             params.append(assignee_id)
@@ -254,17 +308,23 @@ class Repository:
         self.set_status(task_id, "cancelled", user_id)
 
     # ---------- выборки для планировщика и отчётов ----------
+    # Все выборки исключают задачи архивных проектов (архив = заморожен).
+    _ACTIVE_ONLY = (" AND project_id IN (SELECT id FROM projects"
+                    " WHERE archived_at IS NULL)")
+
     def tasks_due_in(self, days: int, today: date) -> list[sqlite3.Row]:
         target = (today + timedelta(days=days)).isoformat()
         return self.conn.execute(
             f"""SELECT * FROM tasks WHERE deadline=?
-                AND status IN ({','.join('?' * len(ACTIVE_STATUSES))})""",
+                AND status IN ({','.join('?' * len(ACTIVE_STATUSES))})
+                {self._ACTIVE_ONLY}""",
             (target, *ACTIVE_STATUSES)).fetchall()
 
     def tasks_overdue(self, today: date) -> list[sqlite3.Row]:
         return self.conn.execute(
             f"""SELECT * FROM tasks WHERE deadline < ?
                 AND status IN ({','.join('?' * len(ACTIVE_STATUSES))})
+                {self._ACTIVE_ONLY}
                 ORDER BY deadline""",
             (today.isoformat(), *ACTIVE_STATUSES)).fetchall()
 
@@ -273,18 +333,21 @@ class Repository:
         return self.conn.execute(
             f"""SELECT * FROM tasks WHERE updated_at < ?
                 AND status IN ({','.join('?' * len(ACTIVE_STATUSES))})
+                {self._ACTIVE_ONLY}
                 ORDER BY updated_at""",
             (threshold, *ACTIVE_STATUSES)).fetchall()
 
     def tasks_completed_since(self, since: datetime) -> list[sqlite3.Row]:
         return self.conn.execute(
-            """SELECT * FROM tasks WHERE status='done' AND updated_at >= ?
-               ORDER BY updated_at""",
+            f"""SELECT * FROM tasks WHERE status='done' AND updated_at >= ?
+                {self._ACTIVE_ONLY}
+                ORDER BY updated_at""",
             (since.strftime("%Y-%m-%d %H:%M:%S"),)).fetchall()
 
     def tasks_created_since(self, since: datetime) -> list[sqlite3.Row]:
         return self.conn.execute(
-            "SELECT * FROM tasks WHERE created_at >= ? ORDER BY id",
+            f"""SELECT * FROM tasks WHERE created_at >= ?
+                {self._ACTIVE_ONLY} ORDER BY id""",
             (since.strftime("%Y-%m-%d %H:%M:%S"),)).fetchall()
 
     def last_update(self, task_id: int) -> sqlite3.Row | None:

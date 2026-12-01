@@ -29,6 +29,7 @@ CREATE TABLE IF NOT EXISTS projects (
                       CHECK (check_frequency IN ('daily','twice_weekly','weekly')),
     report_frequency  TEXT NOT NULL DEFAULT 'weekly'
                       CHECK (report_frequency IN ('daily','twice_weekly','weekly')),
+    archived_at       TEXT,                          -- не NULL = проект в архиве
     created_at        TEXT NOT NULL DEFAULT (datetime('now'))
 );
 
@@ -101,6 +102,8 @@ def _migrate(conn: sqlite3.Connection) -> None:
         conn.execute(
             "ALTER TABLE projects ADD COLUMN report_frequency "
             "TEXT NOT NULL DEFAULT 'weekly'")
+    if "archived_at" not in cols:
+        conn.execute("ALTER TABLE projects ADD COLUMN archived_at TEXT")
     user_cols = {row[1] for row in conn.execute("PRAGMA table_info(users)")}
     if "username" not in user_cols:
         conn.execute("ALTER TABLE users ADD COLUMN username TEXT")
