@@ -8,6 +8,7 @@ from __future__ import annotations
 import sqlite3
 import sys
 import tempfile
+from datetime import date
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
@@ -43,6 +44,8 @@ def main() -> None:
         raw.close()
 
         repo = Repository(connect(db_path))
+        check("FK включён после миграции users",
+              repo.conn.execute("PRAGMA foreign_keys").fetchone()[0] == 1)
         old = repo.get_user_by_tg(1001)
         check("Миграция users: старые записи целы",
               old["name"] == "Старый Пользователь")
@@ -152,6 +155,19 @@ def main() -> None:
               and repo.get_user(activated["id"]) is not None)
         check("Несуществующий id → None",
               repo.delete_invited_user(999999) is None)
+
+        # Приглашённый с задачей не удаляется (FK + сохранение истории)
+        proj = repo.create_project("TST", "Тестовый проект")
+        with_task = repo.create_invited_user("Ольга Занятая", "executor", pm["id"])
+        repo.create_task(proj["id"], "Задача с приглашённым", "",
+                         with_task["id"], pm["id"], date(2026, 12, 5))
+        check("Приглашённый с активной задачей не удаляется",
+              repo.delete_invited_user(with_task["id"]) is None
+              and repo.get_user(with_task["id"]) is not None)
+        t = repo.list_tasks(assignee_id=with_task["id"])[0]
+        repo.cancel_task(t["id"], pm["id"])
+        check("Отменённая задача тоже блокирует удаление",
+              repo.delete_invited_user(with_task["id"]) is None)
 
         actions = {r["action"] for r in repo.conn.execute(
             "SELECT DISTINCT action FROM audit_log")}

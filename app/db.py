@@ -138,8 +138,10 @@ def _migrate_users_roles(conn: sqlite3.Connection) -> None:
                   role, invite_token, created_at FROM users""")
     conn.execute("DROP TABLE users")
     conn.execute("ALTER TABLE users_new RENAME TO users")
-    conn.execute("PRAGMA foreign_keys=ON")
     conn.commit()
+    # PRAGMA foreign_keys внутри транзакции — холостая операция,
+    # поэтому включаем ПОСЛЕ commit
+    conn.execute("PRAGMA foreign_keys=ON")
 
 
 def connect(db_path: str | Path) -> sqlite3.Connection:

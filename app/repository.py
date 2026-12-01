@@ -118,6 +118,17 @@ class Repository:
         user = self.get_user(user_id)
         if not user or user["telegram_id"]:
             return None
+        # Задачи любого статуса блокируют удаление (NOT NULL FK + история)
+        n_tasks = self.conn.execute(
+            "SELECT COUNT(*) FROM tasks WHERE assignee_id=? OR author_id=?",
+            (user_id, user_id)).fetchone()[0]
+        if n_tasks:
+            return None
+        # Обезличиваем ссылки истории (user_id в обеих таблицах nullable)
+        self.conn.execute(
+            "UPDATE status_updates SET user_id=NULL WHERE user_id=?", (user_id,))
+        self.conn.execute(
+            "UPDATE audit_log SET user_id=NULL WHERE user_id=?", (user_id,))
         self.conn.execute("DELETE FROM users WHERE id=?", (user_id,))
         self.conn.commit()
         self.audit("user_removed", author_id,

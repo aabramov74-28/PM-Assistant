@@ -689,11 +689,11 @@ async def member_del(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None
         await query.edit_message_text(
             f"⚠️ {target['name']} уже активировал аккаунт — не удаляю.")
         return
-    active = r.list_tasks(assignee_id=target_id, statuses=ACTIVE_STATUSES)
-    if active:
-        codes = ", ".join(t["code"] for t in active)
+    tasks = r.list_tasks(assignee_id=target_id)
+    if tasks:
+        codes = ", ".join(t["code"] for t in tasks[:10])
         await query.edit_message_text(
-            f"⚠️ У {target['name']} есть активные задачи: {codes}.\n"
+            f"⚠️ У {target['name']} есть задачи: {codes}.\n"
             f"Сначала отмените или переназначьте их, затем удалите участника.")
         return
     removed = r.delete_invited_user(target_id, author_id=user["id"] if user else None)
