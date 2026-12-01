@@ -68,7 +68,7 @@ PM_INTENT_PROMPT = (
     "Определи намерение и верни СТРОГО JSON без пояснений и "
     "markdown-обёрток:\n"
     '{"action": "create_task|add_member|remove_member|members|new_project|settings|'
-    'digest|report|tasks|mytasks|projects|unknown", '
+    'digest|report|tasks|mytasks|projects|reschedule|unknown", '
     '"task": {"title": "название" или null, "description": "", '
     '"project": "код или название проекта из списка" или null, '
     '"assignee": "имя или @username из списка, либо self (мне/себе/сам)" '
@@ -83,6 +83,8 @@ PM_INTENT_PROMPT = (
     '"settings": {"project": "проект из списка" или null, '
     '"kind": "check|report" или null, '
     '"frequency": "daily|twice_weekly|weekly" или null} или null, '
+    '"reschedule": {"task_code": "TASK-NNN из текста" или null, '
+    '"deadline": "YYYY-MM-DD" или null} или null, '
     '"project": "проект из списка для report|tasks, иначе null"}\n'
     "create_task — постановка задачи («поставь задачу», «надо сделать X "
     "к пятнице», «Марии подготовить отчёт»); add_member — регистрация "
@@ -100,7 +102,9 @@ PM_INTENT_PROMPT = (
     "дайджест/сводка дня; report — статус-отчёт; tasks — активные задачи "
     "(все или проекта); mytasks — задачи самого PM; projects — список "
     "активных проектов («какие проекты», «покажи проекты», «активные "
-    "проекты», «список проектов»). "
+    "проекты», «список проектов»); reschedule — перенос срока/даты "
+    "существующей задачи («перенеси TASK-003 на пятницу», «сдвинь дедлайн "
+    "TASK-001», «поменяй дату по задаче TASK-002 на 10.12.2026»). "
     "Неясный запрос — unknown.\n"
     "Правила: только проекты и люди из приведённых списков; даты — от "
     "сегодняшнего дня в контексте; priority — high при «срочно/важно», "
@@ -108,7 +112,8 @@ PM_INTENT_PROMPT = (
     "create_task, member — для add_member и remove_member (role: «исполнитель» → "
     "executor, «PM/руководитель проекта» → pm, «супервайзер/наблюдатель» "
     "→ supervisor; неясно — executor), project_new — только для "
-    "new_project, settings — только для settings. "
+    "new_project, settings — только для settings, reschedule — только "
+    "для reschedule. "
     "Никаких выдуманных фактов."
 )
 
@@ -302,7 +307,8 @@ class LLMModule:
         action = parsed.get("action")
         if action not in ("create_task", "add_member", "remove_member",
                           "members", "new_project", "settings", "digest",
-                          "report", "tasks", "mytasks", "projects", "unknown"):
+                          "report", "tasks", "mytasks", "projects",
+                          "reschedule", "unknown"):
             action = "unknown"
         task = parsed.get("task")
         member = parsed.get("member")
@@ -343,6 +349,16 @@ class LLMModule:
             }
         else:
             settings = None
+        reschedule = parsed.get("reschedule")
+        if isinstance(reschedule, dict):
+            reschedule = {
+                "task_code": (str(reschedule["task_code"]).strip().upper()
+                              if reschedule.get("task_code") else None),
+                "deadline": (str(reschedule["deadline"]).strip()
+                             if reschedule.get("deadline") else None),
+            }
+        else:
+            reschedule = None
         return {
             "action": action,
             "task": self._norm_task_fields(task)
@@ -350,6 +366,7 @@ class LLMModule:
             "member": member,
             "project_new": project_new,
             "settings": settings,
+            "reschedule": reschedule,
             "project": (str(parsed["project"]).strip()
                         if parsed.get("project") else None),
         }

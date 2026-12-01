@@ -892,6 +892,33 @@ async def extend_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None
     await _request_extension(update, context, user, task, new_deadline, reason)
 
 
+async def _pm_reschedule(update: Update, context: ContextTypes.DEFAULT_TYPE,
+                         pm, task, new_deadline: date) -> None:
+    """PM напрямую переносит срок задачи (без запроса исполнителя):
+    дедлайн + календарь + уведомление исполнителя."""
+    r = repo(context)
+    r.set_deadline(task["id"], new_deadline, pm["id"])
+    # FR-22: обновить событие в календаре
+    calendar = CalendarSync(r)
+    project = r.get_project(task["project_id"])
+    assignee = r.get_user(task["assignee_id"])
+    updated_task = r.get_task(task["id"])
+    uid = calendar.upsert_task_event(updated_task, assignee["name"], project)
+    if uid:
+        r.set_calendar_event(task["id"], uid)
+    await update.message.reply_text(
+        f"✅ Срок перенесён: {task['code']} «{task['title']}» → "
+        f"{fmt_date(new_deadline.isoformat())}")
+    if assignee["telegram_id"]:
+        try:
+            await context.application.bot.send_message(
+                assignee["telegram_id"],
+                f"📅 Срок по {task['code']} изменён PM: новый дедлайн "
+                f"{fmt_date(new_deadline.isoformat())}.")
+        except Exception:
+            pass
+
+
 async def extend_decision(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     query = update.callback_query
     await query.answer()
@@ -1255,6 +1282,32 @@ async def free_text(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
                 format_member_list(r.list_users()))
         elif action == "projects":
             await update.message.reply_text(format_project_list(r))
+        elif action == "reschedule":
+            res = intent["reschedule"] or {}
+            code = res.get("task_code")
+            if not code:
+                m_code = re.search(r"TASK-\d{3,}", text, re.IGNORECASE)
+                code = m_code.group(0).upper() if m_code else None
+            task = r.get_task_by_code(code) if code else None
+            if not task:
+                await update.message.reply_text(
+                    "По какой задаче перенос? Укажите код, например: "
+                    "«перенеси TASK-001 на пятницу».\n"
+                    "Активные задачи: /tasks")
+                return
+            new_deadline = date_hint(full_text, date.today())
+            if new_deadline is None and res.get("deadline"):
+                try:
+                    new_deadline = date.fromisoformat(res["deadline"])
+                except ValueError:
+                    new_deadline = parse_deadline(res["deadline"])
+            if not new_deadline:
+                await update.message.reply_text(
+                    f"На какую дату перенести {task['code']}? "
+                    f"Например: «перенеси {task['code']} на пятницу» "
+                    f"или «… на 10.12.2026»")
+                return
+            await _pm_reschedule(update, context, user, task, new_deadline)
         elif action == "new_project":
             pn = intent["project_new"] or {}
             name, code = pn.get("name"), pn.get("code")
@@ -1342,6 +1395,7 @@ async def free_text(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
                 "· прислать отчёт — «отчёт по MBANK»\n"
                 "· список задач — «что в работе?»\n"
                 "· список проектов — «какие проекты?»\n"
+                "· перенести срок — «перенеси TASK-001 на пятницу»\n"
                 "Команды: /help")
         return
 
