@@ -42,12 +42,13 @@ docker logs --tail 20 pm-assistant-app
 
 ## Бэкап БД (cron)
 
-```bash
-cp backup.sh /opt/pm-assistant/ && chmod +x /opt/pm-assistant/backup.sh
-# бакет pm-assistant-backups создать приватным; профиль aws yc — как у Авто.Сделки
-crontab -e
-#  23 4 * * * /opt/pm-assistant/backup.sh >> /var/log/pm-assistant-backup.log 2>&1
-```
+Настроено на сервере 01.12.2026:
+
+- AWS CLI v2 установлен в `/usr/local/bin/aws` (официальный инсталлятор; в apt Ubuntu 24.04 awscli только через snap).
+- Приватный бакет `pm-assistant-backups` создан в Yandex Object Storage; ключи `BACKUP_S3_*` лежат в `/opt/pm-assistant/.env` (переиспользован статический ключ сервисного аккаунта Авто.Сделки).
+- Скрипт `/opt/pm-assistant/backup.sh` (копия `deploy/backup.sh` из репо): снапшот `sqlite3 .backup` → gzip → `backups/` на хосте (14 дней) → выгрузка в `s3://pm-assistant-backups/pm-assistant/` (30 копий).
+- Cron от root: `23 4 * * * /opt/pm-assistant/backup.sh >> /var/log/pm-assistant-backup.log 2>&1`.
+- Проверка: `sudo tail -f /var/log/pm-assistant-backup.log`.
 
 ## CI/CD (GitHub)
 
