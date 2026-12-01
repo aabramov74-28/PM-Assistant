@@ -65,7 +65,7 @@ PM_INTENT_PROMPT = (
     "Ты — ассистент проектного офиса. PM пишет свободным текстом. "
     "Определи намерение и верни СТРОГО JSON без пояснений и "
     "markdown-обёрток:\n"
-    '{"action": "create_task|add_member|members|new_project|settings|'
+    '{"action": "create_task|add_member|remove_member|members|new_project|settings|'
     'digest|report|tasks|mytasks|unknown", '
     '"task": {"title": "название" или null, "description": "", '
     '"project": "код или название проекта из списка" или null, '
@@ -85,7 +85,10 @@ PM_INTENT_PROMPT = (
     "create_task — постановка задачи («поставь задачу», «надо сделать X "
     "к пятнице», «Марии подготовить отчёт»); add_member — регистрация "
     "участника («зарегистрируй», «добавь исполнителя», «новый человек "
-    "в команде»); members — список участников/команды («покажи "
+    "в команде»); remove_member — удаление ошибочно зарегистрированного "
+    "участника, ещё не активировавшего аккаунт («удали исполнителя @ivan», "
+    "«убери Ивана Петрова из команды», «отмени приглашение», «я ошибся с "
+    "участником»); members — список участников/команды («покажи "
     "исполнителей», «кто в команде»); new_project — создание проекта "
     "(«создай проект», «новый проект»); settings — изменение частоты "
     "проверок/отчётов проекта («сделай отчёты по MBANK раз в неделю», "
@@ -98,7 +101,7 @@ PM_INTENT_PROMPT = (
     "Правила: только проекты и люди из приведённых списков; даты — от "
     "сегодняшнего дня в контексте; priority — high при «срочно/важно», "
     "low при «несрочно», иначе normal; task заполняй только для "
-    "create_task, member — только для add_member (role: «исполнитель» → "
+    "create_task, member — для add_member и remove_member (role: «исполнитель» → "
     "executor, «PM/руководитель проекта» → pm, «супервайзер/наблюдатель» "
     "→ supervisor; неясно — executor), project_new — только для "
     "new_project, settings — только для settings. "
@@ -293,9 +296,9 @@ class LLMModule:
             self._log("bad_pm_intent_json", content[:200])
             return None
         action = parsed.get("action")
-        if action not in ("create_task", "add_member", "members",
-                          "new_project", "settings", "digest", "report",
-                          "tasks", "mytasks", "unknown"):
+        if action not in ("create_task", "add_member", "remove_member",
+                          "members", "new_project", "settings", "digest",
+                          "report", "tasks", "mytasks", "unknown"):
             action = "unknown"
         task = parsed.get("task")
         member = parsed.get("member")

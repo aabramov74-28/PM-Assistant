@@ -622,13 +622,86 @@ def format_member_list(users) -> str:
 
 
 async def team_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
-    """PM: список участников со статусом активации."""
+    """PM: список участников со статусом активации + удаление приглашённых."""
     user = current_user(update, context)
     if not is_pm(user, update.effective_user.id):
         await update.message.reply_text("Список участников доступен PM.")
         return
+    users = repo(context).list_users()
     await update.message.reply_text(
-        format_member_list(repo(context).list_users()))
+        format_member_list(users),
+        reply_markup=_team_keyboard(users))
+
+
+def _team_keyboard(users) -> InlineKeyboardMarkup | None:
+    """Кнопки 🗑 для участников, ещё не активировавших аккаунт."""
+    pending = [u for u in users if not u["telegram_id"]]
+    if not pending:
+        return None
+    rows = [[InlineKeyboardButton(f"🗑 {u['name']}",
+                                  callback_data=f"del_member:{u['id']}")]
+            for u in pending]
+    return InlineKeyboardMarkup(rows)
+
+
+async def member_del(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    """Удаление приглашённого участника: del_member:<id> — подтверждение,
+    del_member_yes:<id> — удалить, del_member_no — отмена."""
+    query = update.callback_query
+    await query.answer()
+    user = current_user(update, context)
+    if not is_pm(user, update.effective_user.id):
+        await query.edit_message_text("Удалять участников может только PM.")
+        return
+    r = repo(context)
+    parts = query.data.split(":")
+    action = parts[0]
+
+    if action == "del_member_no":
+        await query.edit_message_text("Отменено — участник сохранён.")
+        return
+
+    target_id = int(parts[1])
+    target = r.get_user(target_id)
+    if not target:
+        await query.edit_message_text("Участник не найден (уже удалён?).")
+        return
+
+    if action == "del_member":
+        if target["telegram_id"]:
+            await query.edit_message_text(
+                f"⚠️ {target['name']} уже активировал аккаунт — "
+                f"удаление активных участников не поддерживается.")
+            return
+        uname = f" (@{target['username']})" if target["username"] else ""
+        await query.edit_message_text(
+            f"Удалить участника {target['name']}{uname}?\n"
+            f"Ссылка-приглашение станет недействительной.",
+            reply_markup=InlineKeyboardMarkup([[
+                InlineKeyboardButton("✅ Удалить",
+                                     callback_data=f"del_member_yes:{target_id}"),
+                InlineKeyboardButton("❌ Отмена", callback_data="del_member_no"),
+            ]]))
+        return
+
+    # del_member_yes — финальные проверки перед удалением
+    if target["telegram_id"]:
+        await query.edit_message_text(
+            f"⚠️ {target['name']} уже активировал аккаунт — не удаляю.")
+        return
+    active = r.list_tasks(assignee_id=target_id, statuses=ACTIVE_STATUSES)
+    if active:
+        codes = ", ".join(t["code"] for t in active)
+        await query.edit_message_text(
+            f"⚠️ У {target['name']} есть активные задачи: {codes}.\n"
+            f"Сначала отмените или переназначьте их, затем удалите участника.")
+        return
+    removed = r.delete_invited_user(target_id, author_id=user["id"] if user else None)
+    if removed:
+        await query.edit_message_text(
+            f"🗑 Участник {removed['name']} удалён, приглашение отозвано.")
+    else:
+        await query.edit_message_text("Не удалось удалить участника.")
 
 
 async def mytasks(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
@@ -1100,6 +1173,45 @@ async def free_text(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
                 f"({ROLE_LABELS[new_user['role']]}).\n\n"
                 f"Отправьте ему ссылку-приглашение — аккаунт привяжется "
                 f"автоматически:\n{link}")
+        elif action == "remove_member":
+            member = intent["member"] or {}
+            found = []
+            if member.get("username"):
+                u = r.get_user_by_username(member["username"])
+                found = [u] if u else []
+            if not found and member.get("name"):
+                q = member["name"].lower()
+                found = [u for u in r.list_users() if q in u["name"].lower()]
+            if not found:
+                await update.message.reply_text(
+                    "Не нашёл такого участника. "
+                    "Список с кнопками удаления: /team")
+                return
+            if len(found) > 1:
+                names = "\n".join(f"· {u['name']} "
+                                  f"(@{u['username'] or '—'})" for u in found)
+                await update.message.reply_text(
+                    f"Нашлось несколько участников:\n{names}\n\n"
+                    f"Уточните @username или удалите кнопкой: /team")
+                return
+            target = found[0]
+            if target["telegram_id"]:
+                await update.message.reply_text(
+                    f"⚠️ {target['name']} уже активировал аккаунт — "
+                    f"удаление активных участников не поддерживается. "
+                    f"Могу удалить только ожидающих приглашения.")
+                return
+            uname = f" (@{target['username']})" if target["username"] else ""
+            await update.message.reply_text(
+                f"Удалить участника {target['name']}{uname}?\n"
+                f"Ссылка-приглашение станет недействительной.",
+                reply_markup=InlineKeyboardMarkup([[
+                    InlineKeyboardButton(
+                        "✅ Удалить",
+                        callback_data=f"del_member_yes:{target['id']}"),
+                    InlineKeyboardButton("❌ Отмена",
+                                         callback_data="del_member_no"),
+                ]]))
         elif action == "members":
             await update.message.reply_text(
                 format_member_list(r.list_users()))
@@ -1250,7 +1362,7 @@ async def help_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
         "/newproject CODE Название — создать проект\n"
         "/addmember — добавить участника (ссылка-приглашение)\n"
         "/addteam — добавить команду списком\n"
-        "/team — участники и статус активации\n"
+        "/team — участники и статус активации (🗑 — удалить приглашённого)\n"
         "/newtask — мастер постановки задачи (можно себе — кнопка «👤 Себе»)\n"
         "/task <текст> — задача свободным языком (разбирает LLM)\n"
         "/tasks — активные задачи портфеля\n"
@@ -1349,6 +1461,7 @@ def register_handlers(app: Application) -> None:
     app.add_handler(CommandHandler("cancel", cancel))
     app.add_handler(CallbackQueryHandler(extend_decision, pattern=r"^ext:"))
     app.add_handler(CallbackQueryHandler(quick_status, pattern=r"^qs:"))
+    app.add_handler(CallbackQueryHandler(member_del, pattern=r"^del_member"))
     # Подтверждение задачи из свободного текста (вне диалога /task)
     app.add_handler(CallbackQueryHandler(nl_confirm, pattern=r"^nl_confirm:"))
     # Свободный текст вне диалогов — последним (NL-маршрутизация по ролям)

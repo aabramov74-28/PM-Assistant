@@ -108,6 +108,22 @@ class Repository:
                 "SELECT * FROM users WHERE role=? ORDER BY name", (role,)).fetchall()
         return self.conn.execute("SELECT * FROM users ORDER BY name").fetchall()
 
+    def delete_invited_user(self, user_id: int,
+                            author_id: int | None = None) -> sqlite3.Row | None:
+        """Удаление участника, НЕ принявшего приглашение (ошибочная регистрация).
+
+        Активированного пользователя (telegram_id задан) не удаляет —
+        возвращает None. Возвращает запись удалённого, если успешно.
+        """
+        user = self.get_user(user_id)
+        if not user or user["telegram_id"]:
+            return None
+        self.conn.execute("DELETE FROM users WHERE id=?", (user_id,))
+        self.conn.commit()
+        self.audit("user_removed", author_id,
+                   f"{user['name']} (@{user['username'] or '—'}) — до активации")
+        return user
+
     # ---------- проекты ----------
     def create_project(self, code: str, name: str) -> sqlite3.Row:
         cur = self.conn.execute(

@@ -136,6 +136,28 @@ def main() -> None:
         check("У каждого нового — свой токен",
               len({u["invite_token"] for u in created}) == 3)
 
+        # --- Удаление приглашённых (до активации) ---
+        doomed = created[2]  # Иван Петров, приглашён, не активирован
+        removed = repo.delete_invited_user(doomed["id"], author_id=pm["id"])
+        check("Удаление приглашённого: запись возвращена",
+              removed is not None and removed["name"] == "Иван Петров")
+        check("Удаление приглашённого: больше не существует",
+              repo.get_user(doomed["id"]) is None)
+        check("Удаление приглашённого: токен погашен",
+              repo.get_user_by_invite(doomed["invite_token"]) is None)
+
+        # Активированного (Мария, telegram_id=3003) удалять нельзя
+        check("Активированный участник не удаляется",
+              repo.delete_invited_user(activated["id"]) is None
+              and repo.get_user(activated["id"]) is not None)
+        check("Несуществующий id → None",
+              repo.delete_invited_user(999999) is None)
+
+        actions = {r["action"] for r in repo.conn.execute(
+            "SELECT DISTINCT action FROM audit_log")}
+        check("Аудит: user_removed зафиксирован",
+              "user_removed" in actions)
+
     print()
     if FAILED:
         print(f"ПРОВАЛЕНО тестов: {FAILED}")
