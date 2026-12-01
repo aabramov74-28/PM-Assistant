@@ -45,6 +45,8 @@ class Settings:
     WEEKLY_REPORT_DAY: int = int(_get("WEEKLY_REPORT_DAY", "4"))  # 0=Пн … 4=Пт
     WEEKLY_REPORT_TIME: str = _get("WEEKLY_REPORT_TIME", "17:00")
     EOD_SURVEY_TIME: str = _get("EOD_SURVEY_TIME", "18:00")
+    # Слот для частоты «2 раза/нед»: Ср и Пт в это время (по TZ)
+    TWICE_WEEKLY_TIME: str = _get("TWICE_WEEKLY_TIME", "13:00")
     TZ: str = _get("TZ", "Europe/Moscow")
 
     # Почта (неделя 4)

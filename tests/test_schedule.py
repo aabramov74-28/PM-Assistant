@@ -22,6 +22,7 @@ FAILED = 0
 # Контрольные даты: Пн 16.11.2026 … Пт 20.11.2026
 MONDAY = date(2026, 11, 16)
 TUESDAY = date(2026, 11, 17)
+WEDNESDAY = date(2026, 11, 18)
 FRIDAY = date(2026, 11, 20)
 SATURDAY = date(2026, 11, 21)
 
@@ -83,8 +84,8 @@ def main() -> None:
         cases = [
             ("daily", MONDAY, True), ("daily", FRIDAY, True),
             ("daily", SATURDAY, False),
-            ("twice_weekly", TUESDAY, True), ("twice_weekly", FRIDAY, True),
-            ("twice_weekly", MONDAY, False),
+            ("twice_weekly", WEDNESDAY, True), ("twice_weekly", FRIDAY, True),
+            ("twice_weekly", TUESDAY, False), ("twice_weekly", MONDAY, False),
             ("weekly", FRIDAY, True), ("weekly", TUESDAY, False),
             ("weekly", SATURDAY, False),
         ]

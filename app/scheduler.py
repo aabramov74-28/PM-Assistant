@@ -114,8 +114,11 @@ async def eod_survey(context) -> None:
     app: Application = context.application
     r: Repository = app.bot_data["repo"]
     today = date.today()
+    # Слот задания: какие частоты обслуживает этот запуск
+    freqs = (context.job.data or {}).get("freqs") if context.job else None
     projects_today = [p for p in r.list_projects()
-                      if freq_matches(p["check_frequency"], today)]
+                      if (freqs is None or p["check_frequency"] in freqs)
+                      and freq_matches(p["check_frequency"], today)]
     if not projects_today:
         return
     for user in r.list_users("executor"):
@@ -163,7 +166,10 @@ async def project_reports(context) -> None:
     today = date.today()
     llm = LLMModule(r)
     mailer = Mailer(r)
+    freqs = (context.job.data or {}).get("freqs") if context.job else None
     for project in r.list_projects():
+        if freqs is not None and project["report_frequency"] not in freqs:
+            continue
         if not freq_matches(project["report_frequency"], today):
             continue
         start, end = report_period(project["report_frequency"], today)
@@ -265,17 +271,29 @@ async def calendar_retry(context) -> None:
 
 def setup_jobs(app: Application) -> None:
     """Регистрация ежедневных заданий в JobQueue."""
+    from .services import FREQUENCY_DAYS
     jq = app.job_queue
+    twice_days = FREQUENCY_DAYS["twice_weekly"]
     jq.run_daily(deadline_check, _at("08:30"), name="deadline_check")
     jq.run_daily(daily_digest, _at(Settings.DIGEST_TIME), name="daily_digest")
+    # Опросы исполнителей: daily/weekly — в конце дня, twice_weekly — в 13:00 Ср/Пт
     jq.run_daily(eod_survey, _at(Settings.EOD_SURVEY_TIME), name="eod_survey",
-                 days=(0, 1, 2, 3, 4))  # будни
+                 days=(0, 1, 2, 3, 4), data={"freqs": ("daily", "weekly")})
+    jq.run_daily(eod_survey, _at(Settings.TWICE_WEEKLY_TIME),
+                 name="eod_survey_twice", days=twice_days,
+                 data={"freqs": ("twice_weekly",)})
+    # Отчёты: daily/weekly — в общем слоте, twice_weekly — в 13:00 Ср/Пт
     jq.run_daily(project_reports, _at(Settings.WEEKLY_REPORT_TIME),
-                 name="project_reports", days=(0, 1, 2, 3, 4))
+                 name="project_reports", days=(0, 1, 2, 3, 4),
+                 data={"freqs": ("daily", "weekly")})
+    jq.run_daily(project_reports, _at(Settings.TWICE_WEEKLY_TIME),
+                 name="project_reports_twice", days=twice_days,
+                 data={"freqs": ("twice_weekly",)})
     jq.run_repeating(imap_poll, interval=900, first=60, name="imap_poll")
     jq.run_repeating(calendar_retry, interval=1800, first=120,
                      name="calendar_retry")
-    log.info("Планировщик настроен: digest=%s, survey=%s, reports=%s по будням "
-             "(частота — настройка проекта), imap=15 мин, caldav=30 мин (%s)",
+    log.info("Планировщик настроен: digest=%s, survey=%s (2/нед: %s Ср/Пт), "
+             "reports=%s (2/нед: %s Ср/Пт), imap=15 мин, caldav=30 мин (%s)",
              Settings.DIGEST_TIME, Settings.EOD_SURVEY_TIME,
-             Settings.WEEKLY_REPORT_TIME, Settings.TZ)
+             Settings.TWICE_WEEKLY_TIME, Settings.WEEKLY_REPORT_TIME,
+             Settings.TWICE_WEEKLY_TIME, Settings.TZ)

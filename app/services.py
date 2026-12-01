@@ -21,7 +21,7 @@ FREQUENCY_LABELS = {
 # Дни недели срабатывания (0=Пн … 6=Вс)
 FREQUENCY_DAYS = {
     "daily": (0, 1, 2, 3, 4),   # будни
-    "twice_weekly": (1, 4),     # Вт и Пт
+    "twice_weekly": (2, 4),     # Ср и Пт
     "weekly": (4,),             # Пт
 }
 # Глубина периода отчёта
