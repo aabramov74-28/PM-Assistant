@@ -9,3 +9,5 @@ qa-*/
 status_report_*.docx
 .DS_Store
 ~$*
+deploy_key
+.secrets/

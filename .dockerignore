@@ -1,0 +1,11 @@
+.git
+.venv
+.env
+*.db
+__pycache__
+node_modules
+qa
+qa-*
+*.docx
+demo_examples.py
+.DS_Store
