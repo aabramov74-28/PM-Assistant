@@ -327,6 +327,36 @@ def main() -> None:
         check("миграция: левая роль по-прежнему запрещена", True)
     conn2.close()
 
+    # ---------- date_hint: детерминированный разбор дат ----------
+    from app.services import date_context, date_hint
+
+    tue = date(2026, 12, 1)  # вторник
+    check("date_hint: «к пятнице» → ближайшая пятница 04.12",
+          date_hint("подготовить план к пятнице", tue) == date(2026, 12, 4),
+          str(date_hint("подготовить план к пятнице", tue)))
+    check("date_hint: «в понедельник» → 07.12",
+          date_hint("созвон в понедельник", tue) == date(2026, 12, 7))
+    check("date_hint: «во вторник» (сегодня вторник) → сегодня",
+          date_hint("сделать во вторник", tue) == tue)
+    check("date_hint: «в следующую пятницу» → 11.12",
+          date_hint("к следующей пятнице", tue) == date(2026, 12, 11),
+          str(date_hint("к следующей пятнице", tue)))
+    check("date_hint: «завтра» → +1 день",
+          date_hint("сделать завтра", tue) == date(2026, 12, 2))
+    check("date_hint: «послезавтра» → +2 дня",
+          date_hint("сделать послезавтра", tue) == date(2026, 12, 3))
+    check("date_hint: «сегодня» → сегодня",
+          date_hint("сделать сегодня", tue) == tue)
+    check("date_hint: явная дата 05.12.2026",
+          date_hint("сделать до 05.12.2026", tue) == date(2026, 12, 5))
+    check("date_hint: короткое «в пт» → пятница",
+          date_hint("готово в пт", tue) == date(2026, 12, 4))
+    check("date_hint: без даты → None",
+          date_hint("просто задача без срока", tue) is None)
+    check("date_context: содержит день недели и пятницу с датой",
+          "вторник" in date_context(tue) and "пятница=2026-12-04"
+          in date_context(tue))
+
     print()
     if FAILED:
         print(f"ПРОВАЛЕНО тестов: {FAILED}")

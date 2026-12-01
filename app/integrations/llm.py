@@ -16,6 +16,7 @@ import json
 import re
 
 from ..config import Settings
+from ..services import date_context
 
 PARSE_PROMPT = (
     "Ты — парсер статусов задач проектного офиса. По ответу исполнителя верни "
@@ -52,13 +53,14 @@ SUPERVISOR_INTENT_PROMPT = (
     "Ты — ассистент проектного офиса. Внешний супервайзер пишет запрос "
     "свободным текстом. Определи, что он хочет, и верни СТРОГО JSON без "
     "пояснений и markdown-обёрток:\n"
-    '{"action": "digest|report|tasks|unknown", '
+    '{"action": "digest|report|tasks|projects|unknown", '
     '"project": "код или название проекта из списка, если речь о конкретном '
     'проекте, иначе null"}\n'
     "digest — дайджест/сводка за день («что нового», «дайджест», "
     "«как дела сегодня»); report — статус-отчёт/отчёт за неделю («отчёт», "
     "«выгрузи отчёт»); tasks — список активных задач («какие задачи», "
-    "«что в работе»). Неясный запрос — unknown."
+    "«что в работе»); projects — список проектов («какие проекты», "
+    "«активные проекты», «покажи проекты»). Неясный запрос — unknown."
 )
 
 PM_INTENT_PROMPT = (
@@ -66,7 +68,7 @@ PM_INTENT_PROMPT = (
     "Определи намерение и верни СТРОГО JSON без пояснений и "
     "markdown-обёрток:\n"
     '{"action": "create_task|add_member|remove_member|members|new_project|settings|'
-    'digest|report|tasks|mytasks|unknown", '
+    'digest|report|tasks|mytasks|projects|unknown", '
     '"task": {"title": "название" или null, "description": "", '
     '"project": "код или название проекта из списка" или null, '
     '"assignee": "имя или @username из списка, либо self (мне/себе/сам)" '
@@ -96,7 +98,9 @@ PM_INTENT_PROMPT = (
     "день, twice_weekly = 2 раза в неделю, weekly = 1 раз в неделю; "
     "kind: check — проверки исполнения, report — отчёты); digest — "
     "дайджест/сводка дня; report — статус-отчёт; tasks — активные задачи "
-    "(все или проекта); mytasks — задачи самого PM. "
+    "(все или проекта); mytasks — задачи самого PM; projects — список "
+    "активных проектов («какие проекты», «покажи проекты», «активные "
+    "проекты», «список проектов»). "
     "Неясный запрос — unknown.\n"
     "Правила: только проекты и люди из приведённых списков; даты — от "
     "сегодняшнего дня в контексте; priority — high при «срочно/важно», "
@@ -253,7 +257,7 @@ class LLMModule:
             f"{u['name']}" + (f" (@{u['username']})" if u["username"] else "")
             for u in users) or "—"
         context = (
-            f"Сегодня: {today.isoformat()}.\n"
+            f"{date_context(today)}\n"
             f"PM (автор задачи): {author_name}.\n"
             f"Проекты: {projects_ctx}.\n"
             f"Участники: {users_ctx}.\n\n"
@@ -282,7 +286,7 @@ class LLMModule:
             f"{u['name']}" + (f" (@{u['username']})" if u["username"] else "")
             for u in users) or "—"
         context = (
-            f"Сегодня: {today.isoformat()}.\n"
+            f"{date_context(today)}\n"
             f"PM: {author_name}.\n"
             f"Проекты: {projects_ctx}.\n"
             f"Участники: {users_ctx}.\n\n"
@@ -298,7 +302,7 @@ class LLMModule:
         action = parsed.get("action")
         if action not in ("create_task", "add_member", "remove_member",
                           "members", "new_project", "settings", "digest",
-                          "report", "tasks", "mytasks", "unknown"):
+                          "report", "tasks", "mytasks", "projects", "unknown"):
             action = "unknown"
         task = parsed.get("task")
         member = parsed.get("member")
@@ -362,7 +366,7 @@ class LLMModule:
             for t in tasks) or "—"
         content = self._chat(
             EXECUTOR_INTENT_PROMPT,
-            f"Сегодня: {today.isoformat()}.\n"
+            f"{date_context(today)}\n"
             f"Задачи исполнителя: {tasks_ctx}.\n\nТекст: {text}")
         if content is None:
             return None
@@ -397,7 +401,7 @@ class LLMModule:
             self._log("bad_intent_json", content[:200])
             return None
         action = parsed.get("action")
-        if action not in ("digest", "report", "tasks", "unknown"):
+        if action not in ("digest", "report", "tasks", "projects", "unknown"):
             action = "unknown"
         return {
             "action": action,

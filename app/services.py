@@ -112,6 +112,75 @@ def fmt_date(iso: str) -> str:
     return f"{d.day:02d}.{d.month:02d}.{d.year}"
 
 
+# ---------------------------------------------------------------- даты из текста
+# Детерминированный разбор относительных дат — не доверяем это LLM
+# (модель регулярно ошибается с днями недели).
+
+_WEEKDAY_STEMS = [  # (стем для префиксного матчинга, номер дня: Пн=0)
+    ("понедельник", 0), ("вторник", 1), ("сред", 2), ("четверг", 3),
+    ("пятниц", 4), ("суббот", 5), ("воскресен", 6),
+]
+_WEEKDAY_SHORT = {"пн": 0, "вт": 1, "ср": 2, "чт": 3, "пт": 4, "сб": 5, "вс": 6}
+
+
+def date_hint(text: str, today: date) -> date | None:
+    """Извлекает дату из свободного текста: ДД.ММ.ГГГГ, «сегодня», «завтра»,
+    «послезавтра», дни недели («к пятнице», «в следующий вторник», «в пт»).
+
+    День недели = ближайшее будущее вхождение (сегодняшний день → сегодня);
+    «следующий/следующей/…» — на неделю позже. None, если даты нет.
+    """
+    import re
+    t = (text or "").lower()
+    if not t:
+        return None
+
+    m = re.search(r"\b(\d{1,2})[.](\d{1,2})[.](\d{4}|\d{2})\b", t)
+    if m:
+        d, mo, y = int(m.group(1)), int(m.group(2)), int(m.group(3))
+        if y < 100:
+            y += 2000
+        try:
+            return date(y, mo, d)
+        except ValueError:
+            pass
+
+    if "послезавтра" in t:
+        return today + timedelta(days=2)
+    if "завтра" in t:
+        return today + timedelta(days=1)
+    if "сегодня" in t:
+        return today
+
+    next_week = bool(re.search(r"следующ", t))
+    for stem, wd in _WEEKDAY_STEMS:
+        if stem in t:
+            days = (wd - today.weekday()) % 7
+            if next_week:
+                days += 7
+            return today + timedelta(days=days)
+    for short, wd in _WEEKDAY_SHORT.items():
+        if re.search(rf"\b{short}\b", t):
+            days = (wd - today.weekday()) % 7
+            if next_week:
+                days += 7
+            return today + timedelta(days=days)
+    return None
+
+
+def date_context(today: date) -> str:
+    """Шпаргалка для LLM-контекста: какое сегодня число/день недели и
+    ближайшие даты всех дней недели — чтобы модель не вычисляла их сама."""
+    names = ["понедельник", "вторник", "среда", "четверг",
+             "пятница", "суббота", "воскресенье"]
+    nearest = []
+    for wd, name in enumerate(names):
+        d = today + timedelta(days=(wd - today.weekday()) % 7)
+        nearest.append(f"{name}={d.isoformat()}")
+    return (f"Сегодня: {names[today.weekday()]}, {today.isoformat()} "
+            f"(ближайшие дни недели: {', '.join(nearest)}).")
+
+
 def overdue_days(task, today: date) -> int:
     return (today - date.fromisoformat(task["deadline"])).days
 
