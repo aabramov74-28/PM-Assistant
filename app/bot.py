@@ -492,16 +492,18 @@ def _nl_resolve(context: ContextTypes.DEFAULT_TYPE, parsed: dict,
 
     if not parsed["project"]:
         projects = r.list_projects()
-        listing = "\n".join(f"· {project_label(p)}" for p in projects)
+        listing = "\n".join(f"{i}. {project_label(p)}"
+                            for i, p in enumerate(projects, 1))
         return params, f"К какому проекту отнести задачу?\n{listing}"
     found = find_projects(r, parsed["project"])
     if not found:
-        listing = "\n".join(f"· {project_label(p)}"
-                            for p in r.list_projects())
+        listing = "\n".join(f"{i}. {project_label(p)}"
+                            for i, p in enumerate(r.list_projects(), 1))
         return params, (f"Проект «{parsed['project']}» не найден. "
                         f"Уточните:\n{listing}")
     if len(found) > 1:
-        listing = "\n".join(f"· {project_label(p)}" for p in found)
+        listing = "\n".join(f"{i}. {project_label(p)}"
+                            for i, p in enumerate(found, 1))
         return params, f"Подходит несколько проектов, уточните:\n{listing}"
     params["project_id"] = found[0]["id"]
 
@@ -517,9 +519,9 @@ def _nl_resolve(context: ContextTypes.DEFAULT_TYPE, parsed: dict,
                             f"среди участников. Уточните имя или @username "
                             f"(или «себе»).")
         if len(found_u) > 1:
-            listing = "\n".join(f"· {u['name']}"
+            listing = "\n".join(f"{i}. {u['name']}"
                                 + (f" (@{u['username']})" if u["username"] else "")
-                                for u in found_u)
+                                for i, u in enumerate(found_u, 1))
             return params, f"Найдено несколько человек, уточните:\n{listing}"
         params["assignee_id"] = found_u[0]["id"]
 
@@ -606,7 +608,8 @@ async def nl_confirm(update: Update, context: ContextTypes.DEFAULT_TYPE) -> int:
 def format_task_list(tasks, r: Repository) -> str:
     if not tasks:
         return "Задач нет."
-    return "\n\n".join(task_line(t, r, date.today()) for t in tasks)
+    return "\n\n".join(f"{i}. {task_line(t, r, date.today())}"
+                        for i, t in enumerate(tasks, 1))
 
 
 def format_project_list(r: Repository) -> str:
@@ -615,11 +618,11 @@ def format_project_list(r: Repository) -> str:
     if not projects:
         return "Проектов нет. Создайте: /newproject CODE Название"
     lines = []
-    for p in projects:
+    for i, p in enumerate(projects, 1):
         n_active = len(r.list_tasks(project_id=p["id"],
                                     statuses=ACTIVE_STATUSES))
         lines.append(
-            f"· {project_label(p)}\n"
+            f"{i}. {project_label(p)}\n"
             f"  задач в работе: {n_active} · проверки: "
             f"{FREQUENCY_LABELS[p['check_frequency']]} · отчёты: "
             f"{FREQUENCY_LABELS[p['report_frequency']]}")
@@ -631,14 +634,14 @@ def format_member_list(users) -> str:
     if not users:
         return "Участников нет. Добавьте: /addmember или /addteam"
     lines = []
-    for u in users:
+    for i, u in enumerate(users, 1):
         uname = f"@{u['username']}" if u["username"] else "—"
         email = u["email"] or "—"
         if u["telegram_id"]:
             status = "✅ активен"
         else:
             status = "⏳ ждёт активации по ссылке"
-        lines.append(f"· {u['name']} — {ROLE_LABELS.get(u['role'], u['role'])}\n"
+        lines.append(f"{i}. {u['name']} — {ROLE_LABELS.get(u['role'], u['role'])}\n"
                      f"  {uname} · {email} · {status}")
     active = sum(1 for u in users if u["telegram_id"])
     return (f"👥 Участники: {len(users)} "
@@ -1346,8 +1349,9 @@ async def free_text(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
                     "Список с кнопками удаления: /team")
                 return
             if len(found) > 1:
-                names = "\n".join(f"· {u['name']} "
-                                  f"(@{u['username'] or '—'})" for u in found)
+                names = "\n".join(f"{i}. {u['name']} "
+                                  f"(@{u['username'] or '—'})"
+                                  for i, u in enumerate(found, 1))
                 await update.message.reply_text(
                     f"Нашлось несколько участников:\n{names}\n\n"
                     f"Уточните @username или удалите кнопкой: /team")
@@ -1410,8 +1414,8 @@ async def free_text(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
                     "/projects")
                 return
             if len(found) > 1:
-                listing = "\n".join(f"· {project_label(p)}"
-                                    for p in found)
+                listing = "\n".join(f"{i}. {project_label(p)}"
+                                    for i, p in enumerate(found, 1))
                 await update.message.reply_text(
                     f"Подходит несколько проектов, уточните:\n{listing}")
                 return
@@ -1428,13 +1432,13 @@ async def free_text(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
             if not archived:
                 await update.message.reply_text("Архив проектов пуст.")
             elif not found:
-                listing = "\n".join(f"· {project_label(p)}"
-                                    for p in archived)
+                listing = "\n".join(f"{i}. {project_label(p)}"
+                                    for i, p in enumerate(archived, 1))
                 await update.message.reply_text(
                     f"Не нашёл такой проект в архиве. В архиве:\n{listing}")
             elif len(found) > 1:
-                listing = "\n".join(f"· {project_label(p)}"
-                                    for p in found)
+                listing = "\n".join(f"{i}. {project_label(p)}"
+                                    for i, p in enumerate(found, 1))
                 await update.message.reply_text(
                     f"Подходит несколько проектов, уточните:\n{listing}")
             else:
@@ -1451,7 +1455,8 @@ async def free_text(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
                     "проект MIR в Эмиссия и выпуск карт МИР»")
                 return
             if len(found) > 1:
-                listing = "\n".join(f"· {project_label(p)}" for p in found)
+                listing = "\n".join(f"{i}. {project_label(p)}"
+                            for i, p in enumerate(found, 1))
                 await update.message.reply_text(
                     f"Подходит несколько проектов, уточните:\n{listing}")
                 return

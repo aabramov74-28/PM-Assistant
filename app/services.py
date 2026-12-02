@@ -324,7 +324,7 @@ def build_daily_digest(repo: Repository, today: date, llm=None) -> str:
             d = date.fromisoformat(t["deadline"])
             return (d >= today, d, t["id"])  # просроченные первыми
 
-        for t in sorted(active, key=sort_key):
+        for i, t in enumerate(sorted(active, key=sort_key), 1):
             d = date.fromisoformat(t["deadline"])
             assignee = repo.get_user(t["assignee_id"])
             flags = ""
@@ -338,7 +338,7 @@ def build_daily_digest(repo: Repository, today: date, llm=None) -> str:
             if t["updated_at"] < stale_before:
                 flags += " · 💤"
             status = STATUS_LABELS[t["status"]]
-            lines.append(f"· {t['code']} — {t['title']}")
+            lines.append(f"{i}. {t['code']} — {t['title']}")
             lines.append(
                 f"  {_STATUS_ICONS[t['status']]} {status} · "
                 f"👤 {assignee['name'] if assignee else '—'} · "
