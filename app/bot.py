@@ -1240,7 +1240,9 @@ async def report_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None
 
 # ------------------------------------------------- свободный текст
 
-STATUS_SHORTCUT = re.compile(r"^(TASK-\d{3,})\s+(.+)$", re.IGNORECASE | re.DOTALL)
+STATUS_SHORTCUT = re.compile(
+    r"^(?:TASK[-\s]?(\d{1,4})|задач\w*[\s№-]*(\d{1,4}))\s+(.+)$",
+    re.IGNORECASE | re.DOTALL)
 
 
 async def _free_task_draft(update: Update, context: ContextTypes.DEFAULT_TYPE,
@@ -1272,13 +1274,20 @@ async def free_text(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     text = update.message.text.strip()
     r = repo(context)
 
+    # --- ответ номером пункта из последнего уточняющего списка (все роли) ---
+    text, err = _choice_substitute(context, text)
+    if err:
+        await update.message.reply_text(err)
+        return
+
     # --- исполнитель (и любой пользователь): «TASK-NNN текст» = статус ---
     m = STATUS_SHORTCUT.match(text)
     if m and not is_supervisor(user):
-        task = r.get_task_by_code(m.group(1))
+        code = f"TASK-{int(m.group(1) or m.group(2)):03d}"
+        task = r.get_task_by_code(code)
         if task:
             context.user_data["st_task_id"] = task["id"]
-            await _apply_status_text(update, context, m.group(2).strip())
+            await _apply_status_text(update, context, m.group(3).strip())
             return
 
     # --- супервайзер: только чтение ---
@@ -1297,6 +1306,14 @@ async def free_text(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
             found = find_projects(r, intent["project"])
             if len(found) == 1:
                 project = found[0]
+            elif len(found) > 1 and action in ("report", "tasks"):
+                _save_choices(context, [p["code"] for p in found], text)
+                listing = "\n".join(f"{i}. {project_label(p)}"
+                                    for i, p in enumerate(found, 1))
+                await update.message.reply_text(
+                    f"Подходит несколько проектов, уточните:\n{listing}\n"
+                    f"Можно ответить номером.")
+                return
         if action == "digest":
             await update.message.reply_text(
                 build_daily_digest(r, date.today(), llm=llm))
@@ -1324,10 +1341,6 @@ async def free_text(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
             await update.message.reply_text(
                 "Свободный текст требует подключённой LLM. "
                 "Пока — команды: /task, /digest, /report, /tasks, /help")
-            return
-        text, err = _choice_substitute(context, text)
-        if err:
-            await update.message.reply_text(err)
             return
         pending = context.user_data.get("nl_pending")
         full_text = f"{pending}. {text}" if pending else text
@@ -1668,16 +1681,28 @@ async def free_text(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
                         f"На какую дату перенести {task['code']}? "
                         f"Например: «перенеси {task['code']} на 05.12.2026»")
                 else:
-                    await update.message.reply_text(
-                        "По какой задаче перенос? Укажите код, например: "
-                        "«перенеси TASK-001 на пятницу, жду доступы».\n"
-                        "Ваши задачи: /mytasks")
+                    if my_tasks:
+                        _save_choices(context,
+                                      [t["code"] for t in my_tasks], text)
+                        listing = "\n".join(
+                            f"{i}. {t['code']} — {t['title']}"
+                            for i, t in enumerate(my_tasks, 1))
+                        await update.message.reply_text(
+                            "По какой задаче перенос?\n" + listing
+                            + "\nМожно ответить номером.")
+                    else:
+                        await update.message.reply_text(
+                            "По какой задаче перенос? Укажите код, например: "
+                            "«перенеси TASK-001 на пятницу, жду доступы».\n"
+                            "Ваши задачи: /mytasks")
                 return
     await update.message.reply_text(
         "Я понимаю:\n"
-        "· статус задачи — «TASK-001 всё готово, жду проверки»\n"
+        "· статус задачи — «TASK-001 всё готово, жду проверки» или "
+        "«задача 10 в работе, 50%»\n"
         "· перенос срока — «перенеси TASK-001 на пятницу, жду доступы»\n"
         "· мои задачи — «что мне делать?»\n"
+        "На уточняющий список можно ответить номером пункта («2»).\n"
         "Команды: /status, /extend, /mytasks, /help")
 
 

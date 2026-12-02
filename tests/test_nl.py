@@ -429,6 +429,20 @@ def main() -> None:
     check("choice: обычный текст не трогаем",
           err is None and text == "привет")
 
+    # ---------- шорткат статуса «задача 10 ...» ----------
+    from app.bot import STATUS_SHORTCUT
+    m = STATUS_SHORTCUT.match("задача 10 всё готово")
+    check("shortcut: «задача 10 …» → код 10 + текст",
+          bool(m) and m.group(2) == "10" and m.group(3) == "всё готово")
+    m = STATUS_SHORTCUT.match("TASK-003 в работе, 50%")
+    check("shortcut: классический TASK-003",
+          bool(m) and m.group(1) == "003" and m.group(3) == "в работе, 50%")
+    m = STATUS_SHORTCUT.match("task 7 заблокирована")
+    check("shortcut: «task 7 …»",
+          bool(m) and m.group(1) == "7")
+    check("shortcut: обычный текст не матчится",
+          STATUS_SHORTCUT.match("сегодня хорошая погода") is None)
+
     print()
     if FAILED:
         print(f"ПРОВАЛЕНО тестов: {FAILED}")
