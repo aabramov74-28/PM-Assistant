@@ -147,6 +147,8 @@ def main() -> None:
         t_done = next(t for t in done_tasks if t["code"] == "TASK-001")
         check("Отчёт: исполнитель у задачи",
               t_done["assignee_name"] == "Мария Сидорова")
+        check("Отчёт: автор у задачи",
+              t_done["author_name"] == "Иван Петров")
         check("Отчёт: дата создания заполнена",
               t_done["created_date"] == fmt_date(TODAY.isoformat()))
         check("Отчёт: дата закрытия заполнена",

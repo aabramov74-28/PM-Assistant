@@ -402,8 +402,10 @@ def build_status_report_data(repo: Repository, period_start: date, period_end: d
 
     def enrich(t) -> dict:
         assignee = repo.get_user(t["assignee_id"])
+        author = repo.get_user(t["author_id"])
         d = dict(t)
         d["assignee_name"] = assignee["name"] if assignee else "—"
+        d["author_name"] = author["name"] if author else "—"
         d["created_date"] = fmt_date(t["created_at"][:10])
         closed = repo.task_done_at(t["id"]) if t["status"] == "done" else None
         d["closed_date"] = fmt_date(closed[:10]) if closed else "—"
@@ -487,37 +489,40 @@ def render_status_report_docx(data: dict, path: str, summary: str | None = None)
 
         if block["done"]:
             doc.add_paragraph("Выполнено за период:").bold = True
-            table = doc.add_table(rows=1, cols=5)
+            table = doc.add_table(rows=1, cols=6)
             table.style = "Light Grid Accent 1"
             hdr = table.rows[0].cells
             for i, h in enumerate(["Код", "Задача", "Исполнитель",
-                                   "Создана", "Закрыта"]):
+                                   "Поставил", "Создана", "Закрыта"]):
                 hdr[i].paragraphs[0].add_run(h).bold = True
             for t in block["done"]:
                 c = table.add_row().cells
                 c[0].text = t["code"]
                 c[1].text = t["title"]
                 c[2].text = t["assignee_name"]
-                c[3].text = t["created_date"]
-                c[4].text = t["closed_date"]
+                c[3].text = t["author_name"]
+                c[4].text = t["created_date"]
+                c[5].text = t["closed_date"]
         if block["active"]:
             doc.add_paragraph("В работе:").bold = True
-            table = doc.add_table(rows=1, cols=6)
+            table = doc.add_table(rows=1, cols=7)
             table.style = "Light Grid Accent 1"
             hdr = table.rows[0].cells
             for i, h in enumerate(["Код", "Задача", "Исполнитель",
-                                   "Создана", "Дедлайн", "Статус"]):
+                                   "Поставил", "Создана", "Дедлайн",
+                                   "Статус"]):
                 hdr[i].paragraphs[0].add_run(h).bold = True
             for t in block["active"]:
                 c = table.add_row().cells
                 c[0].text = t["code"]
                 c[1].text = t["title"]
                 c[2].text = t["assignee_name"]
-                c[3].text = t["created_date"]
+                c[3].text = t["author_name"]
+                c[4].text = t["created_date"]
                 mark = " ⚠️" if date.fromisoformat(
                     t["deadline"]) < data["period_end"] else ""
-                c[4].text = fmt_date(t["deadline"]) + mark
-                c[5].text = STATUS_LABELS[t["status"]]
+                c[5].text = fmt_date(t["deadline"]) + mark
+                c[6].text = STATUS_LABELS[t["status"]]
         if block["overdue"]:
             for t in block["overdue"]:
                 od = overdue_days(t, data["period_end"])
