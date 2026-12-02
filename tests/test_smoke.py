@@ -15,7 +15,8 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 from app.db import connect
 from app.repository import Repository
 from app.services import (build_daily_digest, build_status_report_data,
-                          evaluate_reminders, render_status_report_docx)
+                          evaluate_reminders, fmt_date,
+                          render_status_report_docx)
 
 TODAY = date.today()
 FAILED = 0
@@ -140,6 +141,20 @@ def main() -> None:
         out = str(Path(tmp) / "report.docx")
         render_status_report_docx(data, out)
         check("Отчёт .docx создан", Path(out).stat().st_size > 5000)
+
+        # --- атрибуты задач в отчёте ---
+        done_tasks = [t for b in data["projects"] for t in b["done"]]
+        t_done = next(t for t in done_tasks if t["code"] == "TASK-001")
+        check("Отчёт: исполнитель у задачи",
+              t_done["assignee_name"] == "Мария Сидорова")
+        check("Отчёт: дата создания заполнена",
+              t_done["created_date"] == fmt_date(TODAY.isoformat()))
+        check("Отчёт: дата закрытия заполнена",
+              t_done["closed_date"] != "—", t_done["closed_date"])
+        active_tasks = [t for b in data["projects"] for t in b["active"]]
+        t_act = next(t for t in active_tasks if t["code"] == "TASK-003")
+        check("Отчёт: у активной задачи закрытие «—»",
+              t_act["closed_date"] == "—" and t_act["assignee_name"])
 
         # --- LLM fallback (без настроек) ---
         from app.config import Settings

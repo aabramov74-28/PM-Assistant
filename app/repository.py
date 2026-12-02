@@ -414,6 +414,13 @@ class Repository:
                WHERE su.task_id=? ORDER BY su.id DESC LIMIT 1""",
             (task_id,)).fetchone()
 
+    def task_done_at(self, task_id: int) -> str | None:
+        """Дата/время перехода задачи в статус done (из журнала статусов)."""
+        row = self.conn.execute(
+            """SELECT MAX(created_at) c FROM status_updates
+               WHERE task_id=? AND status='done'""", (task_id,)).fetchone()
+        return row["c"] if row and row["c"] else None
+
     # ---------- журнал напоминаний ----------
     def reminder_sent_today(self, task_id: int, rtype: str, today: date) -> bool:
         row = self.conn.execute(

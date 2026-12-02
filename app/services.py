@@ -394,8 +394,21 @@ def build_daily_digest(repo: Repository, today: date, llm=None) -> str:
 
 def build_status_report_data(repo: Repository, period_start: date, period_end: date,
                              project_id: int | None = None) -> dict:
-    """FR-17/FR-18: данные статус-отчёта (все проекты или один)."""
+    """FR-17/FR-18: данные статус-отчёта (все проекты или один).
+
+    Задачи обогащены атрибутами: assignee_name, created_date, closed_date.
+    """
     today = period_end
+
+    def enrich(t) -> dict:
+        assignee = repo.get_user(t["assignee_id"])
+        d = dict(t)
+        d["assignee_name"] = assignee["name"] if assignee else "—"
+        d["created_date"] = fmt_date(t["created_at"][:10])
+        closed = repo.task_done_at(t["id"]) if t["status"] == "done" else None
+        d["closed_date"] = fmt_date(closed[:10]) if closed else "—"
+        return d
+
     projects = []
     scope = ([repo.get_project(project_id)] if project_id
              else repo.list_projects())
@@ -403,9 +416,9 @@ def build_status_report_data(repo: Repository, period_start: date, period_end: d
         if project is None:
             continue
         tasks = repo.list_tasks(project_id=project["id"])
-        done = [t for t in tasks if t["status"] == "done"
+        done = [enrich(t) for t in tasks if t["status"] == "done"
                 and t["updated_at"] >= period_start.isoformat()]
-        active = [t for t in tasks if t["status"] in ACTIVE_STATUSES]
+        active = [enrich(t) for t in tasks if t["status"] in ACTIVE_STATUSES]
         overdue = [t for t in active if date.fromisoformat(t["deadline"]) < today]
         blockers = []
         for t in active:
@@ -473,19 +486,50 @@ def render_status_report_docx(data: dict, path: str, summary: str | None = None)
             f"Заблокировано: {len(block['blockers'])}")
 
         if block["done"]:
-            doc.add_paragraph("Выполнено:", style="List Bullet").bold = True
+            doc.add_paragraph("Выполнено за период:").bold = True
+            table = doc.add_table(rows=1, cols=5)
+            table.style = "Light Grid Accent 1"
+            hdr = table.rows[0].cells
+            for i, h in enumerate(["Код", "Задача", "Исполнитель",
+                                   "Создана", "Закрыта"]):
+                hdr[i].paragraphs[0].add_run(h).bold = True
             for t in block["done"]:
-                doc.add_paragraph(f"{t['code']} — {t['title']}", style="List Bullet")
+                c = table.add_row().cells
+                c[0].text = t["code"]
+                c[1].text = t["title"]
+                c[2].text = t["assignee_name"]
+                c[3].text = t["created_date"]
+                c[4].text = t["closed_date"]
+        if block["active"]:
+            doc.add_paragraph("В работе:").bold = True
+            table = doc.add_table(rows=1, cols=6)
+            table.style = "Light Grid Accent 1"
+            hdr = table.rows[0].cells
+            for i, h in enumerate(["Код", "Задача", "Исполнитель",
+                                   "Создана", "Дедлайн", "Статус"]):
+                hdr[i].paragraphs[0].add_run(h).bold = True
+            for t in block["active"]:
+                c = table.add_row().cells
+                c[0].text = t["code"]
+                c[1].text = t["title"]
+                c[2].text = t["assignee_name"]
+                c[3].text = t["created_date"]
+                mark = " ⚠️" if date.fromisoformat(
+                    t["deadline"]) < data["period_end"] else ""
+                c[4].text = fmt_date(t["deadline"]) + mark
+                c[5].text = STATUS_LABELS[t["status"]]
         if block["overdue"]:
             for t in block["overdue"]:
                 od = overdue_days(t, data["period_end"])
                 doc.add_paragraph(
-                    f"Просрочено ({od} дн.): {t['code']} — {t['title']}",
+                    f"Просрочено ({od} дн.): {t['code']} — {t['title']} "
+                    f"({t['assignee_name']})",
                     style="List Bullet")
         if block["blockers"]:
             for t, comment in block["blockers"]:
                 doc.add_paragraph(
-                    f"Блокер: {t['code']} — {t['title']}"
+                    f"Блокер: {t['code']} — {t['title']} "
+                    f"({t['assignee_name']})"
                     + (f" ({comment})" if comment else ""), style="List Bullet")
 
     doc.add_paragraph(
