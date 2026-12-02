@@ -391,6 +391,44 @@ def main() -> None:
           "вторник" in date_context(tue) and "пятница=2026-12-04"
           in date_context(tue))
 
+    # ---------- коды задач из свободного текста ----------
+    from app.services import extract_task_code, normalize_task_code
+    check("normalize: «10» → TASK-010", normalize_task_code("10") == "TASK-010")
+    check("normalize: «задача 10» → TASK-010",
+          normalize_task_code("задача 10") == "TASK-010")
+    check("normalize: «task-7» → TASK-007",
+          normalize_task_code("task-7") == "TASK-007")
+    check("normalize: TASK-003 не меняется",
+          normalize_task_code("TASK-003") == "TASK-003")
+    check("extract: «по задаче 10 добавь заметку» → TASK-010",
+          extract_task_code("по задаче 10 добавь заметку") == "TASK-010")
+    check("extract: «перенеси TASK-003 на пятницу» → TASK-003",
+          extract_task_code("перенеси TASK-003 на пятницу") == "TASK-003")
+    check("extract: без кода → None",
+          extract_task_code("привет, как дела") is None)
+
+    # ---------- ответ номером из уточняющего списка ----------
+    from app.bot import _choice_substitute
+
+    class _FakeCtx:
+        user_data = {}
+
+    ctx = _FakeCtx()
+    ctx.user_data["nl_choices"] = {"items": ["SBP_MKK", "MIR"],
+                                   "text": "архивируй проект"}
+    text, err = _choice_substitute(ctx, "2")
+    check("choice: «2» подставляет второй пункт",
+          err is None and "MIR" in text and "архивируй проект" in text,
+          text)
+    check("choice: список израсходован",
+          "nl_choices" not in ctx.user_data)
+    ctx.user_data["nl_choices"] = {"items": ["SBP_MKK"], "text": "x"}
+    text, err = _choice_substitute(ctx, "5")
+    check("choice: номер вне списка → ошибка", err is not None)
+    text, err = _choice_substitute(ctx, "привет")
+    check("choice: обычный текст не трогаем",
+          err is None and text == "привет")
+
     print()
     if FAILED:
         print(f"ПРОВАЛЕНО тестов: {FAILED}")

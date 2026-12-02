@@ -4,11 +4,34 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field
 from datetime import date, datetime, timedelta
+import re
 
 from .repository import (ACTIVE_STATUSES, PRIORITY_LABELS, STATUS_LABELS,
                          Repository, project_label)
 
 STALE_DAYS = 3  # FR-11: задача без обновлений 3+ дня — «зависшая»
+
+TASK_CODE_TEXT_RE = re.compile(
+    r"TASK[-\s]?(\d{1,4})|задач\w*[\s№-]*(\d{1,4})", re.IGNORECASE)
+
+
+def normalize_task_code(s: str | None) -> str | None:
+    """«задача 10», «task-10», «10» → «TASK-010»; прочее — как есть (upper)."""
+    if not s:
+        return None
+    s = s.strip()
+    m = re.fullmatch(r"(?:TASK[-\s]?)?(\d{1,4})", s, re.IGNORECASE)
+    if not m:
+        m = re.fullmatch(r"задач\w*[\s№-]*(\d{1,4})", s, re.IGNORECASE)
+    return f"TASK-{int(m.group(1)):03d}" if m else s.upper()
+
+
+def extract_task_code(text: str) -> str | None:
+    """Найти код задачи в свободном тексте: «TASK-003», «задача 10», «task 7»."""
+    m = TASK_CODE_TEXT_RE.search(text)
+    if not m:
+        return None
+    return f"TASK-{int(m.group(1) or m.group(2)):03d}"
 
 WEEKDAYS_RU = ["Пн", "Вт", "Ср", "Чт", "Пт", "Сб", "Вс"]
 

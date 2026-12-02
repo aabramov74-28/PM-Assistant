@@ -17,9 +17,11 @@ from .integrations.calendar_sync import CalendarSync
 from .integrations.llm import LLMModule
 from .repository import (ACTIVE_STATUSES, PRIORITY_LABELS, ROLE_LABELS,
                          STATUS_LABELS, Repository, project_label)
-from .services import (FREQUENCY_LABELS, build_daily_digest,
+from .services import (FREQUENCY_LABELS, TASK_CODE_TEXT_RE,
+                       build_daily_digest,
                        build_status_report_data, date_hint, find_assignees,
-                       find_projects, fmt_date, parse_member_list, task_line)
+                       extract_task_code, find_projects, fmt_date,
+                       parse_member_list, task_line)
 
 log = logging.getLogger(__name__)
 
@@ -469,9 +471,39 @@ async def task_nl_start(update: Update, context: ContextTypes.DEFAULT_TYPE) -> i
 async def nl_clarify(update: Update, context: ContextTypes.DEFAULT_TYPE) -> int:
     """Ответ PM на уточняющий вопрос: дополняем исходный текст и перепарсиваем."""
     addition = update.message.text.strip()
+    addition, err = _choice_substitute(context, addition)
+    if err:
+        await update.message.reply_text(err)
+        return NL_CLARIFY
     base = context.user_data.get("nl_text", "")
     context.user_data["nl_text"] = f"{base}. {addition}" if base else addition
     return await _nl_parse_and_reply(update, context)
+
+
+def _save_choices(context: ContextTypes.DEFAULT_TYPE, items: list[str],
+                  source_text: str) -> None:
+    """Запомнить пункты уточняющего списка, чтобы принять ответ номером («2»)."""
+    if items:
+        context.user_data["nl_choices"] = {"items": items, "text": source_text}
+
+
+def _choice_substitute(context: ContextTypes.DEFAULT_TYPE,
+                       text: str) -> tuple[str, str | None]:
+    """Ответ номером пункта списка -> (исходный текст + подстановка, None).
+
+    Если текст не номер — возвращает (text, None) без изменений.
+    Если номер вне списка — (text, сообщение_об_ошибке).
+    """
+    if not re.fullmatch(r"\d{1,2}", text.strip()):
+        return text, None
+    choice = context.user_data.pop("nl_choices", None)
+    if not choice:
+        return text, None
+    idx = int(text) - 1
+    if 0 <= idx < len(choice["items"]):
+        return (f"{choice['text']}, имелось в виду: {choice['items'][idx]}",
+                None)
+    return text, "Нет пункта с таким номером — уточните текстом."
 
 
 def _nl_resolve(context: ContextTypes.DEFAULT_TYPE, parsed: dict,
@@ -494,17 +526,23 @@ def _nl_resolve(context: ContextTypes.DEFAULT_TYPE, parsed: dict,
         projects = r.list_projects()
         listing = "\n".join(f"{i}. {project_label(p)}"
                             for i, p in enumerate(projects, 1))
-        return params, f"К какому проекту отнести задачу?\n{listing}"
+        _save_choices(context, [p["code"] for p in projects], source_text)
+        return params, (f"К какому проекту отнести задачу?\n{listing}\n"
+                        f"Можно ответить номером.")
     found = find_projects(r, parsed["project"])
     if not found:
+        projects = r.list_projects()
         listing = "\n".join(f"{i}. {project_label(p)}"
-                            for i, p in enumerate(r.list_projects(), 1))
+                            for i, p in enumerate(projects, 1))
+        _save_choices(context, [p["code"] for p in projects], source_text)
         return params, (f"Проект «{parsed['project']}» не найден. "
-                        f"Уточните:\n{listing}")
+                        f"Уточните:\n{listing}\nМожно ответить номером.")
     if len(found) > 1:
         listing = "\n".join(f"{i}. {project_label(p)}"
                             for i, p in enumerate(found, 1))
-        return params, f"Подходит несколько проектов, уточните:\n{listing}"
+        _save_choices(context, [p["code"] for p in found], source_text)
+        return params, (f"Подходит несколько проектов, уточните:\n{listing}\n"
+                        f"Можно ответить номером.")
     params["project_id"] = found[0]["id"]
 
     if not parsed["assignee"]:
@@ -522,7 +560,9 @@ def _nl_resolve(context: ContextTypes.DEFAULT_TYPE, parsed: dict,
             listing = "\n".join(f"{i}. {u['name']}"
                                 + (f" (@{u['username']})" if u["username"] else "")
                                 for i, u in enumerate(found_u, 1))
-            return params, f"Найдено несколько человек, уточните:\n{listing}"
+            _save_choices(context, [u["name"] for u in found_u], source_text)
+            return params, (f"Найдено несколько человек, уточните:\n{listing}\n"
+                            f"Можно ответить номером.")
         params["assignee_id"] = found_u[0]["id"]
 
     if not parsed["deadline"] and not hint:
@@ -546,6 +586,7 @@ def _nl_resolve(context: ContextTypes.DEFAULT_TYPE, parsed: dict,
 async def _nl_show_confirm(update: Update, context: ContextTypes.DEFAULT_TYPE,
                            params: dict, author) -> int:
     """Черновик задачи с кнопками подтверждения (общий для /task и NL)."""
+    context.user_data.pop("nl_choices", None)
     r = repo(context)
     context.user_data["nl_params"] = params
     project = r.get_project(params["project_id"])
@@ -1284,6 +1325,10 @@ async def free_text(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
                 "Свободный текст требует подключённой LLM. "
                 "Пока — команды: /task, /digest, /report, /tasks, /help")
             return
+        text, err = _choice_substitute(context, text)
+        if err:
+            await update.message.reply_text(err)
+            return
         pending = context.user_data.get("nl_pending")
         full_text = f"{pending}. {text}" if pending else text
         llm = LLMModule(r)
@@ -1349,6 +1394,7 @@ async def free_text(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
                     "Список с кнопками удаления: /team")
                 return
             if len(found) > 1:
+                _save_choices(context, [u["name"] for u in found], full_text)
                 names = "\n".join(f"{i}. {u['name']} "
                                   f"(@{u['username'] or '—'})"
                                   for i, u in enumerate(found, 1))
@@ -1381,10 +1427,7 @@ async def free_text(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
             await update.message.reply_text(format_project_list(r))
         elif action == "reschedule":
             res = intent["reschedule"] or {}
-            code = res.get("task_code")
-            if not code:
-                m_code = re.search(r"TASK-\d{3,}", text, re.IGNORECASE)
-                code = m_code.group(0).upper() if m_code else None
+            code = res.get("task_code") or extract_task_code(text)
             task = r.get_task_by_code(code) if code else None
             if not task:
                 await update.message.reply_text(
@@ -1414,10 +1457,12 @@ async def free_text(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
                     "/projects")
                 return
             if len(found) > 1:
+                _save_choices(context, [p["code"] for p in found], full_text)
                 listing = "\n".join(f"{i}. {project_label(p)}"
                                     for i, p in enumerate(found, 1))
                 await update.message.reply_text(
-                    f"Подходит несколько проектов, уточните:\n{listing}")
+                    f"Подходит несколько проектов, уточните:\n{listing}\n"
+                    f"Можно ответить номером.")
                 return
             if action == "archive_project":
                 text, markup = _archive_confirm(found[0])
@@ -1437,10 +1482,12 @@ async def free_text(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
                 await update.message.reply_text(
                     f"Не нашёл такой проект в архиве. В архиве:\n{listing}")
             elif len(found) > 1:
+                _save_choices(context, [p["code"] for p in found], full_text)
                 listing = "\n".join(f"{i}. {project_label(p)}"
                                     for i, p in enumerate(found, 1))
                 await update.message.reply_text(
-                    f"Подходит несколько проектов, уточните:\n{listing}")
+                    f"Подходит несколько проектов, уточните:\n{listing}\n"
+                    f"Можно ответить номером.")
             else:
                 r.unarchive_project(found[0]["id"], user["id"])
                 await update.message.reply_text(
@@ -1455,10 +1502,12 @@ async def free_text(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
                     "проект MIR в Эмиссия и выпуск карт МИР»")
                 return
             if len(found) > 1:
+                _save_choices(context, [p["code"] for p in found], full_text)
                 listing = "\n".join(f"{i}. {project_label(p)}"
                             for i, p in enumerate(found, 1))
                 await update.message.reply_text(
-                    f"Подходит несколько проектов, уточните:\n{listing}")
+                    f"Подходит несколько проектов, уточните:\n{listing}\n"
+                    f"Можно ответить номером.")
                 return
             new_name = intent.get("rename_name")
             if not new_name:
@@ -1474,10 +1523,7 @@ async def free_text(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
                 f"Стало: {project_label(renamed)}")
         elif action == "comment_task":
             ct = intent["comment_task"] or {}
-            code = ct.get("task_code")
-            if not code:
-                m_code = re.search(r"TASK-\d{3,}", text, re.IGNORECASE)
-                code = m_code.group(0).upper() if m_code else None
+            code = ct.get("task_code") or extract_task_code(text)
             task = r.get_task_by_code(code) if code else None
             if not task:
                 await update.message.reply_text(
@@ -1486,7 +1532,7 @@ async def free_text(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
                 return
             # Текст заметки — дословно из исходного сообщения после кода задачи
             comment = ""
-            m_code = re.search(r"TASK-\d{3,}", text, re.IGNORECASE)
+            m_code = TASK_CODE_TEXT_RE.search(text)
             if m_code:
                 comment = re.sub(r"^[\s\-–—:,.]+", "",
                                  text[m_code.end():]).strip()
@@ -1663,11 +1709,13 @@ async def help_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
         "своими словами, например «пришли отчёт по MBANK»\n"
         "\n💬 Можно без команд: PM — «поставь задачу Марии ... к пятнице», "
         "«что нового?», «отчёт по MBANK»; исполнитель — «TASK-001 всё "
-        "готово» (обновление статуса текстом)")
+        "готово» (обновление статуса текстом). «Задача 10» = TASK-010. "
+        "На уточняющий список можно ответить номером пункта («2»)")
 
 
 async def cancel(update: Update, context: ContextTypes.DEFAULT_TYPE) -> int:
     context.user_data.pop("nl_pending", None)
+    context.user_data.pop("nl_choices", None)
     await update.message.reply_text("Отменено.")
     return ConversationHandler.END
 

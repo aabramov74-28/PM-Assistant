@@ -17,7 +17,7 @@ import re
 
 from ..config import Settings
 from ..repository import project_label
-from ..services import date_context
+from ..services import date_context, normalize_task_code
 
 PARSE_PROMPT = (
     "Ты — парсер статусов задач проектного офиса. По ответу исполнителя верни "
@@ -85,9 +85,9 @@ PM_INTENT_PROMPT = (
     '"settings": {"project": "проект из списка" или null, '
     '"kind": "check|report" или null, '
     '"frequency": "daily|twice_weekly|weekly" или null} или null, '
-    '"reschedule": {"task_code": "TASK-NNN из текста" или null, '
+    '"reschedule": {"task_code": "TASK-NNN из текста («задача 10» = TASK-010)" или null, '
     '"deadline": "YYYY-MM-DD" или null} или null, '
-    '"comment_task": {"task_code": "TASK-NNN из текста" или null} или null, '
+    '"comment_task": {"task_code": "TASK-NNN из текста («задача 10» = TASK-010)" или null} или null, '
     '"rename_name": "новое название проекта (только для rename_project)" '
     "или null, "
     '"project": "проект из списка для report|tasks|archive_project|'
@@ -138,7 +138,7 @@ EXECUTOR_INTENT_PROMPT = (
     "Определи намерение и верни СТРОГО JSON без пояснений и "
     "markdown-обёрток:\n"
     '{"action": "extend|mytasks|unknown", '
-    '"task_code": "TASK-NNN" или null, '
+    '"task_code": "TASK-NNN («задача 10» = TASK-010)" или null, '
     '"deadline": "YYYY-MM-DD" или null, '
     '"reason": "причина переноса или пустая строка"}\n'
     "extend — просьба перенести срок («перенеси TASK-003 на пятницу», "
@@ -370,7 +370,7 @@ class LLMModule:
         reschedule = parsed.get("reschedule")
         if isinstance(reschedule, dict):
             reschedule = {
-                "task_code": (str(reschedule["task_code"]).strip().upper()
+                "task_code": (normalize_task_code(str(reschedule["task_code"]))
                               if reschedule.get("task_code") else None),
                 "deadline": (str(reschedule["deadline"]).strip()
                              if reschedule.get("deadline") else None),
@@ -380,7 +380,7 @@ class LLMModule:
         comment_task = parsed.get("comment_task")
         if isinstance(comment_task, dict):
             comment_task = {
-                "task_code": (str(comment_task["task_code"]).strip().upper()
+                "task_code": (normalize_task_code(str(comment_task["task_code"]))
                               if comment_task.get("task_code") else None),
             }
         else:
@@ -425,7 +425,7 @@ class LLMModule:
             action = "unknown"
         return {
             "action": action,
-            "task_code": (str(parsed["task_code"]).strip().upper()
+            "task_code": (normalize_task_code(str(parsed["task_code"]))
                           if parsed.get("task_code") else None),
             "deadline": (str(parsed["deadline"]).strip()
                          if parsed.get("deadline") else None),
