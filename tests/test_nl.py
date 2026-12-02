@@ -196,6 +196,15 @@ def main() -> None:
     check("pm_intent: неизвестное действие → unknown",
           pi3["action"] == "unknown")
 
+    pi4 = FakeLLM('{"action": "rename_project", "project": "MIR", '
+                  '"rename_name": "Эмиссия и выпуск карт МИР"}') \
+        .parse_pm_intent("переименуй проект MIR в Эмиссия и выпуск карт МИР",
+                         today=date(2026, 11, 30), projects=r.list_projects(),
+                         users=r.list_users(), author_name="A")
+    check("pm_intent: rename_project с новым названием",
+          pi4["action"] == "rename_project" and pi4["project"] == "MIR"
+          and pi4["rename_name"] == "Эмиссия и выпуск карт МИР", str(pi4))
+
     payload_member = (
         '{"action": "add_member", "task": null, '
         '"member": {"name": "Иван Петров", "username": "@ipetrov", '

@@ -70,7 +70,7 @@ PM_INTENT_PROMPT = (
     "markdown-обёрток:\n"
     '{"action": "create_task|add_member|remove_member|members|new_project|settings|'
     'digest|report|tasks|mytasks|projects|reschedule|archive_project|'
-    'delete_project|restore_project|comment_task|unknown", '
+    'delete_project|restore_project|rename_project|comment_task|unknown", '
     '"task": {"title": "название" или null, "description": "", '
     '"project": "код или название проекта из списка" или null, '
     '"assignee": "имя или @username из списка, либо self (мне/себе/сам)" '
@@ -88,8 +88,10 @@ PM_INTENT_PROMPT = (
     '"reschedule": {"task_code": "TASK-NNN из текста" или null, '
     '"deadline": "YYYY-MM-DD" или null} или null, '
     '"comment_task": {"task_code": "TASK-NNN из текста" или null} или null, '
+    '"rename_name": "новое название проекта (только для rename_project)" '
+    "или null, "
     '"project": "проект из списка для report|tasks|archive_project|'
-    'delete_project|restore_project, иначе null"}\n'
+    'delete_project|restore_project|rename_project, иначе null"}\n'
     "create_task — постановка задачи («поставь задачу», «надо сделать X "
     "к пятнице», «Марии подготовить отчёт»); add_member — регистрация "
     "участника («зарегистрируй», «добавь исполнителя», «новый человек "
@@ -113,7 +115,10 @@ PM_INTENT_PROMPT = (
     "«проект завершён, убери в архив»); delete_project — удалить проект "
     "с задачами («удали проект X», «проект создан по ошибке»); "
     "restore_project — вернуть проект из архива («восстанови проект X», "
-    "«верни из архива»); comment_task — заметка/комментарий к существующей "
+    "«верни из архива»); rename_project — переименовать проект, т.е. "
+    "сменить его русское название/описание («переименуй проект X в …», "
+    "«название проекта X — …», «поменяй описание проекта X»; новое "
+    "название — в rename_name); comment_task — заметка/комментарий к существующей "
     "задаче без смены статуса («добавь заметку по задаче TASK-004», "
     "«отметь в TASK-001», «запиши по TASK-002», «комментарий к TASK-003»). "
     "Неясный запрос — unknown.\n"
@@ -318,6 +323,7 @@ class LLMModule:
         action = parsed.get("action")
         if action not in ("create_task", "add_member", "remove_member",
                           "members", "new_project", "settings", "digest",
+                          "rename_project",
                           "report", "tasks", "mytasks", "projects",
                           "reschedule", "archive_project", "delete_project",
                           "restore_project", "comment_task", "unknown"):
@@ -388,6 +394,8 @@ class LLMModule:
             "settings": settings,
             "reschedule": reschedule,
             "comment_task": comment_task,
+            "rename_name": (str(parsed["rename_name"]).strip()
+                            if parsed.get("rename_name") else None),
             "project": (str(parsed["project"]).strip()
                         if parsed.get("project") else None),
         }

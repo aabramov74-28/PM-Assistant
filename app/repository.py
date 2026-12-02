@@ -202,6 +202,18 @@ class Repository:
         project = self.get_project(project_id)
         self.audit("project_archived", user_id, f"{project['code']}")
 
+    def rename_project(self, project_id: int, new_name: str,
+                       user_id: int | None) -> sqlite3.Row:
+        """Переименование проекта (русское название/описание, код не меняется)."""
+        project = self.get_project(project_id)
+        cleaned = clean_project_name(project["code"], new_name)
+        self.conn.execute("UPDATE projects SET name=? WHERE id=?",
+                          (cleaned or new_name.strip(), project_id))
+        self.conn.commit()
+        self.audit("project_renamed", user_id,
+                   f"{project['code']}: «{project['name']}» -> «{cleaned or new_name}»")
+        return self.get_project(project_id)
+
     def unarchive_project(self, project_id: int, user_id: int | None) -> None:
         self.conn.execute(
             "UPDATE projects SET archived_at=NULL WHERE id=?", (project_id,))

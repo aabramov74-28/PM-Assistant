@@ -57,6 +57,19 @@ def main() -> None:
         p4 = repo.create_project("ZZZ", "ZZZ")
         check("project_label: без названия — только код",
               project_label(p4) == "ZZZ", project_label(p4))
+        # --- переименование проекта ---
+        renamed = repo.rename_project(p2["id"], "Проект Б — обновлённый", pm["id"])
+        check("Переименование: название обновлено",
+              renamed["name"] == "Проект Б — обновлённый", renamed["name"])
+        check("Переименование: код не изменился", renamed["code"] == "BBB")
+        renamed2 = repo.rename_project(p2["id"], "BBB - Проект Б", pm["id"])
+        check("Переименование: дубль кода вычищен",
+              renamed2["name"] == "Проект Б", renamed2["name"])
+        audited = repo.conn.execute(
+            "SELECT COUNT(*) c FROM audit_log WHERE action='project_renamed'"
+        ).fetchone()["c"]
+        check("Переименование: аудит project_renamed", audited >= 2)
+
         # убрать за собой, чтобы не ломать проверки списков ниже
         repo.delete_project(p3["id"], pm["id"])
         repo.delete_project(p4["id"], pm["id"])

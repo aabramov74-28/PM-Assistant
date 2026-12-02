@@ -1442,6 +1442,31 @@ async def free_text(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
                 await update.message.reply_text(
                     f"✅ Проект {found[0]['code']} «{found[0]['name']}» "
                     f"восстановлен из архива.")
+        elif action == "rename_project":
+            q = intent["project"]
+            found = find_projects(r, q) if q else []
+            if not found:
+                await update.message.reply_text(
+                    "Какой проект переименовать? Например: «переименуй "
+                    "проект MIR в Эмиссия и выпуск карт МИР»")
+                return
+            if len(found) > 1:
+                listing = "\n".join(f"· {project_label(p)}" for p in found)
+                await update.message.reply_text(
+                    f"Подходит несколько проектов, уточните:\n{listing}")
+                return
+            new_name = intent.get("rename_name")
+            if not new_name:
+                await update.message.reply_text(
+                    f"На какое название переименовать "
+                    f"{project_label(found[0])}? Например: «переименуй "
+                    f"{found[0]['code']} в …»")
+                return
+            old_label = project_label(found[0])
+            renamed = r.rename_project(found[0]["id"], new_name, user["id"])
+            await update.message.reply_text(
+                f"✅ Проект переименован.\nБыло: {old_label}\n"
+                f"Стало: {project_label(renamed)}")
         elif action == "comment_task":
             ct = intent["comment_task"] or {}
             code = ct.get("task_code")
@@ -1624,6 +1649,7 @@ async def help_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
         "/task <текст> — задача свободным языком (разбирает LLM)\n"
         "/tasks — активные задачи портфеля\n"
         "/projects — активные проекты (📦 архив / 🗑 удаление)\n"
+        "«переименуй проект CODE в …» — сменить название проекта\n"
         "/settings — частота проверок и отчётов по проектам\n"
         "/digest — дайджест немедленно\n"
         "/report [CODE] — статус-отчёт .docx за неделю\n"
