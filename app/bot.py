@@ -16,7 +16,7 @@ from .config import Settings
 from .integrations.calendar_sync import CalendarSync
 from .integrations.llm import LLMModule
 from .repository import (ACTIVE_STATUSES, PRIORITY_LABELS, ROLE_LABELS,
-                         STATUS_LABELS, Repository)
+                         STATUS_LABELS, Repository, project_label)
 from .services import (FREQUENCY_LABELS, build_daily_digest,
                        build_status_report_data, date_hint, find_assignees,
                        find_projects, fmt_date, parse_member_list, task_line)
@@ -168,7 +168,7 @@ async def newproject(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None
     except Exception:
         await update.message.reply_text(f"Проект с кодом {code} уже существует.")
         return
-    await update.message.reply_text(f"✅ Проект создан: {project['code']} — {project['name']}")
+    await update.message.reply_text(f"✅ Проект создан: {project_label(project)}")
 
 
 # ------------------------------------------------- /addmember (PM приглашает)
@@ -317,7 +317,7 @@ async def newtask_start(update: Update, context: ContextTypes.DEFAULT_TYPE) -> i
         await update.message.reply_text(
             "Нет ни одного проекта. Создайте: /newproject CODE Название")
         return ConversationHandler.END
-    keyboard = [[InlineKeyboardButton(f"{p['code']} — {p['name']}",
+    keyboard = [[InlineKeyboardButton(f"{project_label(p)}",
                                       callback_data=f"nt_project:{p['id']}")]
                 for p in projects]
     await update.message.reply_text("Выберите проект:",
@@ -492,16 +492,16 @@ def _nl_resolve(context: ContextTypes.DEFAULT_TYPE, parsed: dict,
 
     if not parsed["project"]:
         projects = r.list_projects()
-        listing = "\n".join(f"· {p['code']} — {p['name']}" for p in projects)
+        listing = "\n".join(f"· {project_label(p)}" for p in projects)
         return params, f"К какому проекту отнести задачу?\n{listing}"
     found = find_projects(r, parsed["project"])
     if not found:
-        listing = "\n".join(f"· {p['code']} — {p['name']}"
+        listing = "\n".join(f"· {project_label(p)}"
                             for p in r.list_projects())
         return params, (f"Проект «{parsed['project']}» не найден. "
                         f"Уточните:\n{listing}")
     if len(found) > 1:
-        listing = "\n".join(f"· {p['code']} — {p['name']}" for p in found)
+        listing = "\n".join(f"· {project_label(p)}" for p in found)
         return params, f"Подходит несколько проектов, уточните:\n{listing}"
     params["project_id"] = found[0]["id"]
 
@@ -555,7 +555,7 @@ async def _nl_show_confirm(update: Update, context: ContextTypes.DEFAULT_TYPE,
     await update.message.reply_text(
         f"Проверьте задачу:\n\n"
         f"📌 {params['title']}\n"
-        f"Проект: {project['code']} — {project['name']}\n"
+        f"Проект: {project_label(project)}\n"
         f"Исполнитель: {assignee['name']}"
         f"{' (вы)' if assignee['id'] == author['id'] else ''}\n"
         f"Дедлайн: {fmt_date(params['deadline'].isoformat())}\n"
@@ -619,7 +619,7 @@ def format_project_list(r: Repository) -> str:
         n_active = len(r.list_tasks(project_id=p["id"],
                                     statuses=ACTIVE_STATUSES))
         lines.append(
-            f"· {p['code']} — {p['name']}\n"
+            f"· {project_label(p)}\n"
             f"  задач в работе: {n_active} · проверки: "
             f"{FREQUENCY_LABELS[p['check_frequency']]} · отчёты: "
             f"{FREQUENCY_LABELS[p['report_frequency']]}")
@@ -770,7 +770,7 @@ async def projects_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE) -> No
 
 
 def _archive_confirm(project) -> tuple[str, InlineKeyboardMarkup]:
-    text = (f"📦 Архивировать проект {project['code']} «{project['name']}»?\n"
+    text = (f"📦 Архивировать проект {project_label(project)}?\n"
             f"Задачи и история сохранятся; проект скроется из списков, "
             f"напоминаний и отчётов.\n"
             f"Вернуть можно в любой момент: «восстанови проект "
@@ -784,7 +784,7 @@ def _archive_confirm(project) -> tuple[str, InlineKeyboardMarkup]:
 def _delete_confirm(r: Repository, project) -> tuple[str, InlineKeyboardMarkup]:
     tasks = r.list_tasks(project_id=project["id"], include_archived=True)
     n_active = sum(1 for t in tasks if t["status"] in ACTIVE_STATUSES)
-    text = (f"🗑 Удалить проект {project['code']} «{project['name']}»?\n"
+    text = (f"🗑 Удалить проект {project_label(project)}?\n"
             f"Безвозвратно удалятся: задач — {len(tasks)} "
             f"(активных {n_active}), история статусов и напоминаний.\n"
             f"Если проект завершён или нужен для истории — лучше в архив.")
@@ -830,7 +830,7 @@ async def project_admin(update: Update, context: ContextTypes.DEFAULT_TYPE) -> N
     if action == "proj_arch_yes":
         r.archive_project(project["id"], user["id"] if user else None)
         await query.edit_message_text(
-            f"📦 Проект {project['code']} «{project['name']}» в архиве.\n"
+            f"📦 Проект {project_label(project)} в архиве.\n"
             f"Восстановить: «восстанови проект {project['code']}»")
         return
 
@@ -1077,7 +1077,7 @@ FREQ_ORDER = ("daily", "twice_weekly", "weekly")
 
 
 def _settings_text(project) -> str:
-    return (f"⚙️ Настройки проекта {project['code']} — {project['name']}\n\n"
+    return (f"⚙️ Настройки проекта {project_label(project)}\n\n"
             f"🔍 Проверки исполнения: {FREQUENCY_LABELS[project['check_frequency']]}\n"
             f"📄 Генерация отчётов: {FREQUENCY_LABELS[project['report_frequency']]}\n\n"
             f"Изменить (1 раз/день, 2 раза/нед, 1 раз/нед):")
@@ -1105,7 +1105,7 @@ async def settings_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE) -> No
         await update.message.reply_text(
             "Нет проектов. Создайте: /newproject CODE Название")
         return
-    keyboard = [[InlineKeyboardButton(f"{p['code']} — {p['name']}",
+    keyboard = [[InlineKeyboardButton(f"{project_label(p)}",
                                       callback_data=f"setp:{p['id']}")]
                 for p in projects]
     await update.message.reply_text(
@@ -1410,7 +1410,7 @@ async def free_text(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
                     "/projects")
                 return
             if len(found) > 1:
-                listing = "\n".join(f"· {p['code']} — {p['name']}"
+                listing = "\n".join(f"· {project_label(p)}"
                                     for p in found)
                 await update.message.reply_text(
                     f"Подходит несколько проектов, уточните:\n{listing}")
@@ -1428,12 +1428,12 @@ async def free_text(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
             if not archived:
                 await update.message.reply_text("Архив проектов пуст.")
             elif not found:
-                listing = "\n".join(f"· {p['code']} — {p['name']}"
+                listing = "\n".join(f"· {project_label(p)}"
                                     for p in archived)
                 await update.message.reply_text(
                     f"Не нашёл такой проект в архиве. В архиве:\n{listing}")
             elif len(found) > 1:
-                listing = "\n".join(f"· {p['code']} — {p['name']}"
+                listing = "\n".join(f"· {project_label(p)}"
                                     for p in found)
                 await update.message.reply_text(
                     f"Подходит несколько проектов, уточните:\n{listing}")
@@ -1504,7 +1504,7 @@ async def free_text(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
                     reply_markup=_settings_keyboard(found[0]["id"]))
             else:
                 keyboard = [[InlineKeyboardButton(
-                    f"{p['code']} — {p['name']}",
+                    f"{project_label(p)}",
                     callback_data=f"setp:{p['id']}")]
                     for p in r.list_projects()]
                 if keyboard:

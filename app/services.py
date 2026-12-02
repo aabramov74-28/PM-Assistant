@@ -5,7 +5,8 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 from datetime import date, datetime, timedelta
 
-from .repository import ACTIVE_STATUSES, PRIORITY_LABELS, STATUS_LABELS, Repository
+from .repository import (ACTIVE_STATUSES, PRIORITY_LABELS, STATUS_LABELS,
+                         Repository, project_label)
 
 STALE_DAYS = 3  # FR-11: задача без обновлений 3+ дня — «зависшая»
 
@@ -312,7 +313,7 @@ def build_daily_digest(repo: Repository, today: date, llm=None) -> str:
                 if today <= date.fromisoformat(t["deadline"])
                 <= today + timedelta(days=3)]
         stale = [t for t in active if t["updated_at"] < stale_before]
-        lines.append(f"▶ {project['code']} — {project['name']}")
+        lines.append(f"▶ {project_label(project)}")
         lines.append(
             f"В работе: {len(active)}"
             + (f" · ⚠️ просрочено: {len(overdue)}" if overdue else "")

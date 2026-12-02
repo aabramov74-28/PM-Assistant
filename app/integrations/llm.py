@@ -16,6 +16,7 @@ import json
 import re
 
 from ..config import Settings
+from ..repository import project_label
 from ..services import date_context
 
 PARSE_PROMPT = (
@@ -79,7 +80,7 @@ PM_INTENT_PROMPT = (
     '"member": {"name": "имя и фамилия нового участника" или null, '
     '"username": "@username без @" или null, "email": "почта" или null, '
     '"role": "executor|pm|supervisor" или null} или null, '
-    '"project_new": {"name": "название нового проекта" или null, '
+    '"project_new": {"name": "название нового проекта БЕЗ кода и латиницы" или null, '
     '"code": "код латиницей, если PM его назвал" или null} или null, '
     '"settings": {"project": "проект из списка" или null, '
     '"kind": "check|report" или null, '
@@ -267,7 +268,7 @@ class LLMModule:
         """
         if not self.enabled:
             return None
-        projects_ctx = "; ".join(f"{p['code']} — {p['name']}" for p in projects) or "—"
+        projects_ctx = "; ".join(project_label(p) for p in projects) or "—"
         users_ctx = "; ".join(
             f"{u['name']}" + (f" (@{u['username']})" if u["username"] else "")
             for u in users) or "—"
@@ -296,7 +297,7 @@ class LLMModule:
         """
         if not self.enabled:
             return None
-        projects_ctx = "; ".join(f"{p['code']} — {p['name']}" for p in projects) or "—"
+        projects_ctx = "; ".join(project_label(p) for p in projects) or "—"
         users_ctx = "; ".join(
             f"{u['name']}" + (f" (@{u['username']})" if u["username"] else "")
             for u in users) or "—"
@@ -427,7 +428,7 @@ class LLMModule:
         """Запрос супервайзера -> {action, project}. None при деградации."""
         if not self.enabled:
             return None
-        projects_ctx = "; ".join(f"{p['code']} — {p['name']}" for p in projects) or "—"
+        projects_ctx = "; ".join(project_label(p) for p in projects) or "—"
         content = self._chat(
             SUPERVISOR_INTENT_PROMPT,
             f"Проекты: {projects_ctx}.\n\nЗапрос: {text}")

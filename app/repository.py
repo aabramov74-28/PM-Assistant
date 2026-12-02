@@ -23,6 +23,36 @@ ROLE_LABELS = {
 }
 
 
+def clean_project_name(code: str, name: str) -> str:
+    """Убрать дублирование кода в начале названия.
+
+    «SBP_MKK - СБП для МКК» → «СБП для МКК», «AIPMAGENT» → "".
+    Сравнение идёт по буквам/цифрам, разделители в названии игнорируются.
+    """
+    code_norm = "".join(ch for ch in code.upper() if ch.isalnum())
+    name = (name or "").strip()
+    i = j = 0  # позиции в code_norm и в name
+    while i < len(code_norm) and j < len(name):
+        ch = name[j]
+        if not ch.isalnum():
+            j += 1
+            continue
+        if ch.upper() != code_norm[i]:
+            break
+        i += 1
+        j += 1
+    if code_norm and i == len(code_norm):  # весь код совпал с началом названия
+        return name[j:].lstrip(" —–-:•·/").strip()
+    return name
+
+
+def project_label(project: sqlite3.Row) -> str:
+    """Подпись «CODE — Название» для любых выдач; без дубля кода."""
+    code = project["code"]
+    name = clean_project_name(code, project["name"])
+    return f"{code} — {name}" if name else code
+
+
 class Repository:
     def __init__(self, conn: sqlite3.Connection):
         self.conn = conn
@@ -137,6 +167,7 @@ class Repository:
 
     # ---------- проекты ----------
     def create_project(self, code: str, name: str) -> sqlite3.Row:
+        name = clean_project_name(code, name) or name  # не хранить дубль кода
         cur = self.conn.execute(
             "INSERT INTO projects (code, name) VALUES (?,?)", (code, name))
         self.conn.commit()

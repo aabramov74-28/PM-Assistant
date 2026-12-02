@@ -13,7 +13,8 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 from app.db import connect
-from app.repository import ACTIVE_STATUSES, Repository
+from app.repository import (ACTIVE_STATUSES, Repository,
+                            clean_project_name, project_label)
 
 FAILED = 0
 
@@ -33,6 +34,32 @@ def main() -> None:
         exe = repo.create_user("Исполнитель", 2, None)
         p1 = repo.create_project("AAA", "Проект А")
         p2 = repo.create_project("BBB", "Проект Б")
+
+        # --- очистка названий от дубля кода ---
+        check("Название без дубля кода: префикс с разделителем",
+              clean_project_name("SBP_MKK", "SBP/MKK СБП для МКК")
+              == "СБП для МКК")
+        check("Название без дубля кода: «CODE - Название»",
+              clean_project_name("AVTOSDELKA",
+                                 "AVTOSDELKA - Онлайн система для дилеров")
+              == "Онлайн система для дилеров")
+        check("Название равно коду -> пусто",
+              clean_project_name("AIPMAGENT", "AIPMAGENT") == "")
+        check("Название без кода не трогаем",
+              clean_project_name("MIR", "Эмиссия карт МИР")
+              == "Эмиссия карт МИР")
+        p3 = repo.create_project("WW", "WW - Международные карты")
+        check("create_project чистит название при сохранении",
+              p3["name"] == "Международные карты", p3["name"])
+        check("project_label: «CODE — Название»",
+              project_label(p3) == "WW — Международные карты",
+              project_label(p3))
+        p4 = repo.create_project("ZZZ", "ZZZ")
+        check("project_label: без названия — только код",
+              project_label(p4) == "ZZZ", project_label(p4))
+        # убрать за собой, чтобы не ломать проверки списков ниже
+        repo.delete_project(p3["id"], pm["id"])
+        repo.delete_project(p4["id"], pm["id"])
 
         today = date.today()
         t1 = repo.create_task(p1["id"], "Задача А1", "", exe["id"], pm["id"],
