@@ -70,7 +70,7 @@ PM_INTENT_PROMPT = (
     "markdown-обёрток:\n"
     '{"action": "create_task|add_member|remove_member|members|new_project|settings|'
     'digest|report|tasks|mytasks|projects|reschedule|archive_project|'
-    'delete_project|restore_project|rename_project|comment_task|unknown", '
+    'delete_project|restore_project|rename_project|comment_task|set_status|unknown", '
     '"task": {"title": "название" или null, "description": "", '
     '"project": "код или название проекта из списка" или null, '
     '"assignee": "имя или @username из списка, либо self (мне/себе/сам)" '
@@ -89,6 +89,9 @@ PM_INTENT_PROMPT = (
     '"deadline": "YYYY-MM-DD" или null} или null, '
     '"comment_task": {"task_code": "TASK-NNN из текста («задача 10» = TASK-010)" или null} или null, '
     '"rename_name": "новое название проекта (только для rename_project)" '
+    "или null, "
+    '"set_status": {"task_code": "TASK-NNN из текста («задача 10» = TASK-010)" '
+    'или null, "status_text": "формулировка статуса из текста" или null} '
     "или null, "
     '"project": "проект из списка для report|tasks|archive_project|'
     'delete_project|restore_project|rename_project, иначе null"}\n'
@@ -120,7 +123,11 @@ PM_INTENT_PROMPT = (
     "«название проекта X — …», «поменяй описание проекта X»; новое "
     "название — в rename_name); comment_task — заметка/комментарий к существующей "
     "задаче без смены статуса («добавь заметку по задаче TASK-004», "
-    "«отметь в TASK-001», «запиши по TASK-002», «комментарий к TASK-003»). "
+    "«отметь в TASK-001», «запиши по TASK-002», «комментарий к TASK-003»); "
+    "set_status — PM меняет статус существующей задачи («отметь задачу 6 "
+    "выполненной», «задача 3 в работе», «закрой TASK-002», «прими задачу 4», "
+    "«задача 5 неактуальна — отмени»). В отличие от comment_task, здесь "
+    "статус МЕНЯЕТСЯ. "
     "Неясный запрос — unknown.\n"
     "Правила: только проекты и люди из приведённых списков; даты — от "
     "сегодняшнего дня в контексте; priority — high при «срочно/важно», "
@@ -326,7 +333,8 @@ class LLMModule:
                           "rename_project",
                           "report", "tasks", "mytasks", "projects",
                           "reschedule", "archive_project", "delete_project",
-                          "restore_project", "comment_task", "unknown"):
+                          "restore_project", "comment_task", "set_status",
+                          "unknown"):
             action = "unknown"
         task = parsed.get("task")
         member = parsed.get("member")
@@ -385,6 +393,16 @@ class LLMModule:
             }
         else:
             comment_task = None
+        set_status = parsed.get("set_status")
+        if isinstance(set_status, dict):
+            set_status = {
+                "task_code": (normalize_task_code(str(set_status["task_code"]))
+                              if set_status.get("task_code") else None),
+                "status_text": (str(set_status["status_text"]).strip()
+                                if set_status.get("status_text") else None),
+            }
+        else:
+            set_status = None
         return {
             "action": action,
             "task": self._norm_task_fields(task)
@@ -394,6 +412,7 @@ class LLMModule:
             "settings": settings,
             "reschedule": reschedule,
             "comment_task": comment_task,
+            "set_status": set_status,
             "rename_name": (str(parsed["rename_name"]).strip()
                             if parsed.get("rename_name") else None),
             "project": (str(parsed["project"]).strip()

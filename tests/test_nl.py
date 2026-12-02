@@ -205,6 +205,16 @@ def main() -> None:
           pi4["action"] == "rename_project" and pi4["project"] == "MIR"
           and pi4["rename_name"] == "Эмиссия и выпуск карт МИР", str(pi4))
 
+    pi5 = FakeLLM('{"action": "set_status", "set_status": '
+                  '{"task_code": "задача 6", "status_text": "выполнена"}}') \
+        .parse_pm_intent("отметь задачу 6 выполненной",
+                         today=date(2026, 11, 30), projects=r.list_projects(),
+                         users=r.list_users(), author_name="A")
+    check("pm_intent: set_status с нормализацией кода",
+          pi5["action"] == "set_status"
+          and pi5["set_status"]["task_code"] == "TASK-006"
+          and pi5["set_status"]["status_text"] == "выполнена", str(pi5))
+
     payload_member = (
         '{"action": "add_member", "task": null, '
         '"member": {"name": "Иван Петров", "username": "@ipetrov", '

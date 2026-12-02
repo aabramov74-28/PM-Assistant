@@ -969,8 +969,8 @@ async def _apply_status_text(update: Update, context: ContextTypes.DEFAULT_TYPE,
                          f"«{text}»")
         return ConversationHandler.END
 
-    if status == "done":
-        status = "on_review"  # исполнитель не закрывает задачу сам
+    if status == "done" and not is_pm(user, update.effective_user.id):
+        status = "on_review"  # исполнитель не закрывает задачу сам; PM — может
     r.set_status(task["id"], status, user["id"],
                  comment=parsed["comment"], progress=parsed["progress"])
     label = STATUS_LABELS[status]
@@ -1267,6 +1267,8 @@ async def free_text(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     PM: постановка задачи, дайджест, отчёт, списки — через LLM-интенты.
     Исполнитель: «TASK-NNN комментарий» — обновление статуса без /status.
     """
+    if update.message is None or not update.message.text:
+        return  # служебные апдейты (редактирование, реакции и т.п.)
     user = current_user(update, context)
     if not user:
         await update.message.reply_text("Сначала зарегистрируйтесь: /start")
@@ -1558,6 +1560,31 @@ async def free_text(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
             await update.message.reply_text(
                 f"📝 Заметка добавлена к {task['code']} «{task['title']}»:\n"
                 f"«{comment}»")
+        elif action == "set_status":
+            ss = intent["set_status"] or {}
+            code = ss.get("task_code") or extract_task_code(text)
+            task = r.get_task_by_code(code) if code else None
+            if not task:
+                await update.message.reply_text(
+                    "По какой задаче меняем статус? Например: "
+                    "«задача 6 выполнена» или «отметь TASK-003 в работе».\n"
+                    "Активные задачи: /tasks")
+                return
+            status_text = ss.get("status_text")
+            if not status_text:
+                # формулировка — дословно из сообщения после кода задачи
+                m_code = TASK_CODE_TEXT_RE.search(text)
+                if m_code:
+                    status_text = re.sub(r"^[\s\-–—:,.]+", "",
+                                         text[m_code.end():]).strip()
+            if not status_text:
+                await update.message.reply_text(
+                    f"Какой статус поставить {task['code']}? Например: "
+                    "«задача 6 в работе», «задача 6 выполнена», "
+                    "«задача 6 заблокирована».")
+                return
+            context.user_data["st_task_id"] = task["id"]
+            await _apply_status_text(update, context, status_text)
         elif action == "new_project":
             pn = intent["project_new"] or {}
             name, code = pn.get("name"), pn.get("code")
