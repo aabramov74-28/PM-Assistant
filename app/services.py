@@ -296,8 +296,8 @@ def _task_update_line(repo: Repository, task, now: datetime) -> str:
         when_s = ""
     who = last["user_name"] or "система"
     what = last["comment"] or STATUS_LABELS.get(last["status"], "—")
-    if len(what) > 100:
-        what = what[:97] + "…"
+    if len(what) > 300:
+        what = what[:297] + "…"
     return f"{when_s} · {who}: {what}"
 
 
