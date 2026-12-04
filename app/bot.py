@@ -1556,10 +1556,13 @@ async def free_text(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
                     f"Какой текст заметки для {task['code']}? "
                     f"Например: «заметка по {task['code']}: доступы получены»")
                 return
+            was_new = task["status"] == "new"
             r.add_comment(task["id"], user["id"], comment)
+            auto = ("\nСтатус переведён: Новая → В работе."
+                    if was_new else "")
             await update.message.reply_text(
                 f"📝 Заметка добавлена к {task['code']} «{task['title']}»:\n"
-                f"«{comment}»")
+                f"«{comment}»{auto}")
         elif action == "set_status":
             ss = intent["set_status"] or {}
             code = ss.get("task_code") or extract_task_code(text)

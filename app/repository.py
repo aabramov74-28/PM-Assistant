@@ -329,15 +329,27 @@ class Repository:
 
     def add_comment(self, task_id: int, user_id: int | None,
                     comment: str, channel: str = "telegram") -> None:
-        """Заметка к задаче без смены статуса (история + «свежесть» задачи)."""
+        """Заметка к задаче (история + «свежесть» задачи).
+
+        Заметка по новой задаче означает начало работы: статус new
+        автоматически переводится в in_progress.
+        """
         self.conn.execute(
             """INSERT INTO status_updates (task_id, user_id, status, comment, channel)
                VALUES (?,?,NULL,?,?)""",
             (task_id, user_id, comment, channel))
-        self.conn.execute(
-            "UPDATE tasks SET updated_at=datetime('now') WHERE id=?", (task_id,))
-        self.conn.commit()
         task = self.get_task(task_id)
+        if task["status"] == "new":
+            self.conn.execute(
+                "UPDATE tasks SET status='in_progress', "
+                "updated_at=datetime('now') WHERE id=?", (task_id,))
+            self.audit("status_changed", user_id,
+                       f"{task['code']}: new -> in_progress (авто по заметке)")
+        else:
+            self.conn.execute(
+                "UPDATE tasks SET updated_at=datetime('now') WHERE id=?",
+                (task_id,))
+        self.conn.commit()
         self.audit("task_commented", user_id,
                    f"{task['code']}: {comment[:120]}")
 

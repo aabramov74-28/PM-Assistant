@@ -103,6 +103,17 @@ def main() -> None:
         ).fetchone()["c"]
         check("Заметка: аудит task_commented", audited == 1)
 
+        # --- заметка по новой задаче переводит её в работу ---
+        check("Заметка: статус новой задачи до заметки = new",
+              repo.get_task(t_future["id"])["status"] == "new")
+        repo.add_comment(t_future["id"], dev["id"], "начал настройку")
+        check("Заметка: new → in_progress автоматически",
+              repo.get_task(t_future["id"])["status"] == "in_progress")
+        audited = repo.conn.execute(
+            "SELECT COUNT(*) c FROM audit_log WHERE action='status_changed'"
+            " AND details LIKE '%авто по заметке%'").fetchone()["c"]
+        check("Заметка: автоперевод зафиксирован в аудите", audited == 1)
+
         # --- перенос срока ---
         repo.set_deadline(t_overdue["id"], TODAY + timedelta(days=5), pm["id"])
         task = repo.get_task(t_overdue["id"])
