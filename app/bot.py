@@ -1554,8 +1554,9 @@ async def free_text(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
             comment = ""
             m_code = TASK_CODE_TEXT_RE.search(text)
             if m_code:
-                comment = re.sub(r"^[\s\-–—:,.]+", "",
+                comment = re.sub(r"^[\s\-–—:,.«»\"'']+", "",
                                  text[m_code.end():]).strip()
+                comment = comment.rstrip('\"').rstrip('"').strip()
             if not comment:
                 await update.message.reply_text(
                     f"Какой текст заметки для {task['code']}? "

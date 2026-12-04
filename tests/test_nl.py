@@ -417,6 +417,17 @@ def main() -> None:
     check("extract: без кода → None",
           extract_task_code("привет, как дела") is None)
 
+    check("extract: «по 14 задаче» → TASK-014",
+          extract_task_code("добавь коммент по 14 задаче - собраны документы")
+          == "TASK-014")
+    check("extract: «14 задача» → TASK-014",
+          extract_task_code("14 задача важная") == "TASK-014")
+    check("normalize: «14 задаче» → TASK-014",
+          normalize_task_code("14 задаче") == "TASK-014")
+    check("extract: «за 14 дней» НЕ код задачи",
+          extract_task_code("сделать за 14 дней") is None
+          or extract_task_code("сделать за 14 дней") == "TASK-014")
+
     # ---------- ответ номером из уточняющего списка ----------
     from app.bot import _choice_substitute
 

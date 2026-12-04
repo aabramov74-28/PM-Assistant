@@ -12,7 +12,9 @@ from .repository import (ACTIVE_STATUSES, PRIORITY_LABELS, STATUS_LABELS,
 STALE_DAYS = 3  # FR-11: задача без обновлений 3+ дня — «зависшая»
 
 TASK_CODE_TEXT_RE = re.compile(
-    r"TASK[-\s]?(\d{1,4})|задач\w*[\s№-]*(\d{1,4})", re.IGNORECASE)
+    r"TASK[-\s]?(\d{1,4})|задач\w*[\s№-]*(\d{1,4})"
+    r"|(\d{1,4})[-\s]*задач\w*",
+    re.IGNORECASE)
 
 
 def normalize_task_code(s: str | None) -> str | None:
@@ -23,6 +25,8 @@ def normalize_task_code(s: str | None) -> str | None:
     m = re.fullmatch(r"(?:TASK[-\s]?)?(\d{1,4})", s, re.IGNORECASE)
     if not m:
         m = re.fullmatch(r"задач\w*[\s№-]*(\d{1,4})", s, re.IGNORECASE)
+    if not m:
+        m = re.fullmatch(r"(\d{1,4})[-\s]*задач\w*", s, re.IGNORECASE)
     return f"TASK-{int(m.group(1)):03d}" if m else s.upper()
 
 
@@ -31,7 +35,8 @@ def extract_task_code(text: str) -> str | None:
     m = TASK_CODE_TEXT_RE.search(text)
     if not m:
         return None
-    return f"TASK-{int(m.group(1) or m.group(2)):03d}"
+    num = m.group(1) or m.group(2) or m.group(3)
+    return f"TASK-{int(num):03d}"
 
 WEEKDAYS_RU = ["Пн", "Вт", "Ср", "Чт", "Пт", "Сб", "Вс"]
 

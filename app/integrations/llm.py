@@ -85,12 +85,12 @@ PM_INTENT_PROMPT = (
     '"settings": {"project": "проект из списка" или null, '
     '"kind": "check|report" или null, '
     '"frequency": "daily|twice_weekly|weekly" или null} или null, '
-    '"reschedule": {"task_code": "TASK-NNN из текста («задача 10» = TASK-010)" или null, '
+    '"reschedule": {"task_code": "TASK-NNN из текста («задача 10» и «по 10 задаче» = TASK-010)" или null, '
     '"deadline": "YYYY-MM-DD" или null} или null, '
-    '"comment_task": {"task_code": "TASK-NNN из текста («задача 10» = TASK-010)" или null} или null, '
+    '"comment_task": {"task_code": "TASK-NNN из текста («задача 10» и «по 10 задаче» = TASK-010)" или null} или null, '
     '"rename_name": "новое название проекта (только для rename_project)" '
     "или null, "
-    '"set_status": {"task_code": "TASK-NNN из текста («задача 10» = TASK-010)" '
+    '"set_status": {"task_code": "TASK-NNN из текста («задача 10» и «по 10 задаче» = TASK-010)" '
     'или null, "status_text": "формулировка статуса из текста" или null} '
     "или null, "
     '"project": "проект из списка для report|tasks|archive_project|'
@@ -145,7 +145,7 @@ EXECUTOR_INTENT_PROMPT = (
     "Определи намерение и верни СТРОГО JSON без пояснений и "
     "markdown-обёрток:\n"
     '{"action": "extend|mytasks|unknown", '
-    '"task_code": "TASK-NNN («задача 10» = TASK-010)" или null, '
+    '"task_code": "TASK-NNN («задача 10» и «по 10 задаче» = TASK-010)" или null, '
     '"deadline": "YYYY-MM-DD" или null, '
     '"reason": "причина переноса или пустая строка"}\n'
     "extend — просьба перенести срок («перенеси TASK-003 на пятницу», "
