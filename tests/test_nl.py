@@ -453,6 +453,59 @@ def main() -> None:
     check("shortcut: обычный текст не матчится",
           STATUS_SHORTCUT.match("сегодня хорошая погода") is None)
 
+    # ---------- апдейт исполнителя по новой задаче → «в работе» ----------
+    import asyncio
+    from app.bot import _apply_status_text
+
+    class _FakeMsg:
+        def __init__(self):
+            self.replies = []
+        async def reply_text(self, t, **kw):
+            self.replies.append(t)
+
+    class _FakeTgUser:
+        id = 0
+
+    class _FakeUpdate:
+        def __init__(self, tg_id):
+            self.message = _FakeMsg()
+            self.effective_user = type("U", (), {"id": tg_id})()
+
+    class _FakeBot:
+        async def send_message(self, chat_id, text, **kw):
+            pass
+
+    class _FakeCtx:
+        def __init__(self, repo_):
+            self.user_data = {}
+            self.application = type("App", (),
+                                    {"bot_data": {"repo": repo_},
+                                     "bot": _FakeBot()})()
+
+    exe = r.create_user("Исполнитель Тестовый", 4242, None)
+    pm_u = r.list_users()[0]
+    proj = r.list_projects()[0]
+    task_new = r.create_task(proj["id"], "Задача без статуса", "",
+                             exe["id"], pm_u["id"], date(2026, 12, 10))
+    check("unclear: задача создана как new", task_new["status"] == "new")
+
+    ctx = _FakeCtx(r)
+    ctx.user_data["st_task_id"] = task_new["id"]
+    upd = _FakeUpdate(4242)
+
+    import os
+    saved = (Settings.LLM_BASE_URL, Settings.LLM_API_KEY, Settings.LLM_MODEL)
+    Settings.LLM_BASE_URL = Settings.LLM_API_KEY = Settings.LLM_MODEL = ""
+    try:
+        asyncio.run(_apply_status_text(upd, ctx, "начал разбираться с задачей"))
+    finally:
+        (Settings.LLM_BASE_URL, Settings.LLM_API_KEY,
+         Settings.LLM_MODEL) = saved
+    check("unclear: апдейт по новой задаче → in_progress",
+          r.get_task(task_new["id"])["status"] == "in_progress")
+    check("unclear: в ответе виден перевод статуса",
+          any("Новая → В работе" in m for m in upd.message.replies))
+
     print()
     if FAILED:
         print(f"ПРОВАЛЕНО тестов: {FAILED}")

@@ -957,13 +957,18 @@ async def _apply_status_text(update: Update, context: ContextTypes.DEFAULT_TYPE,
 
     status = parsed["status"]
     if status == "unclear":
-        # FR-13/FR-29: не распознано — сохраняем комментарий, статус не меняем
-        r.set_status(task["id"], task["status"], user["id"],
+        # FR-13/FR-29: не распознано — сохраняем комментарий. Но содержательный
+        # апдейт по новой задаче означает начало работы: new -> in_progress.
+        status = "in_progress" if task["status"] == "new" else task["status"]
+        r.set_status(task["id"], status, user["id"],
                      comment=parsed["comment"], progress=parsed["progress"])
+        bump = ("\nСтатус переведён: Новая → В работе."
+                if status == "in_progress" and task["status"] == "new" else "")
         await update.message.reply_text(
             "Комментарий сохранён, но статус распознать не удалось — "
             "передал PM на разбор. Чтобы обновить точно, используйте кнопки "
-            "в запросе статуса или формулировки: «в работе», «готово», «заблокирована».")
+            "в запросе статуса или формулировки: «в работе», «готово», "
+            "«заблокирована»." + bump)
         await notify_pms(context.application,
                          f"❓ Неоднозначный статус по {task['code']} от {user['name']}:\n"
                          f"«{text}»")
